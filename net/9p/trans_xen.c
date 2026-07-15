@@ -69,15 +69,20 @@ static int p9_xen_cancel(struct p9_client *client, struct p9_req_t *req)
 
 static int p9_xen_create(struct p9_client *client, struct fs_context *fc)
 {
-	const char *addr = fc->source;
+	struct v9fs_context *ctx = fc->fs_private;
 	struct xen_9pfs_front_priv *priv;
+	const char *tag;
 
-	if (addr == NULL)
+	/* Prefer an explicit tag= option so the mount source can differ per
+	 * mount (distinct /proc/mounts device names); fall back to the source.
+	 */
+	tag = (ctx && ctx->tag) ? ctx->tag : fc->source;
+	if (tag == NULL)
 		return -EINVAL;
 
 	read_lock(&xen_9pfs_lock);
 	list_for_each_entry(priv, &xen_9pfs_devs, list) {
-		if (!strcmp(priv->tag, addr)) {
+		if (!strcmp(priv->tag, tag)) {
 			priv->client = client;
 			read_unlock(&xen_9pfs_lock);
 			return 0;
@@ -270,6 +275,7 @@ static struct p9_trans_module p9_xen_trans = {
 	.maxsize = 1 << (XEN_9PFS_RING_ORDER + XEN_PAGE_SHIFT - 2),
 	.pooled_rbuffers = false,
 	.def = 1,
+	.share_client = true,
 	.create = p9_xen_create,
 	.close = p9_xen_close,
 	.request = p9_xen_request,
