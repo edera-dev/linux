@@ -2416,6 +2416,24 @@ int security_file_permission(struct file *file, int mask)
 }
 
 /**
+ * security_tpm_command() - Check a userspace TPM command
+ * @file: TPM device file
+ * @command: TPM command copied from userspace
+ * @command_len: length declared in the validated command header
+ *
+ * Check a command before the TPM driver queues or sends it. The command
+ * remains in the device buffer until this call returns.
+ *
+ * Return: Returns 0 if permission is granted.
+ */
+int security_tpm_command(struct file *file, const u8 *command,
+			 size_t command_len)
+{
+	return call_int_hook(tpm_command, file, command, command_len);
+}
+EXPORT_SYMBOL_GPL(security_tpm_command);
+
+/**
  * security_file_alloc() - Allocate and init a file's LSM blob
  * @file: the file
  *
