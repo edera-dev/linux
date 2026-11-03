@@ -106,9 +106,19 @@ static int bpf_xattr_read_permission(const char *name, struct inode *inode)
 	if (!inode)
 		return -EINVAL;
 
-	/* Allow reading xattr with user. and security.bpf. prefix */
-	if (strncmp(name, XATTR_USER_PREFIX, XATTR_USER_PREFIX_LEN) &&
-	    !match_security_bpf_prefix(name))
+	/*
+	 * The labels a BPF LSM keeps under security.bpf. are its own, read
+	 * as SELinux, Smack and EVM read theirs with __vfs_getxattr(): in
+	 * kernel context, not with the permission of the task whose
+	 * operation the program decides. That task's read permission says
+	 * nothing about the label, and a read that fails for it, through an
+	 * idmapped mount, an ACL or another LSM's policy, would hide the
+	 * label from the program that enforces it. user. xattrs stay the
+	 * task's to read.
+	 */
+	if (match_security_bpf_prefix(name))
+		return 0;
+	if (strncmp(name, XATTR_USER_PREFIX, XATTR_USER_PREFIX_LEN))
 		return -EPERM;
 
 	return inode_permission(&nop_mnt_idmap, inode, MAY_READ);
