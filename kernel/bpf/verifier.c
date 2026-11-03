@@ -6619,6 +6619,7 @@ BTF_TYPE_SAFE_TRUSTED(struct scx_sub_detach_args) {
 
 BTF_TYPE_SAFE_TRUSTED_OR_NULL(struct dentry) {
 	struct inode *d_inode;
+	struct dentry *d_parent;
 };
 
 BTF_TYPE_SAFE_TRUSTED_OR_NULL(struct linux_binprm) {
