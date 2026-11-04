@@ -795,6 +795,10 @@ static long gntdev_ioctl_map_grant_ref(struct gntdev_priv *priv,
 	op.index = map->index << PAGE_SHIFT;
 	mutex_unlock(&priv->lock);
 
+	/*
+	 * Not under priv->lock: a fault here takes mmap_lock, and
+	 * gntdev_mmap() runs with mmap_lock held and takes priv->lock.
+	 */
 	if (copy_to_user(u, &op, sizeof(op)) != 0) {
 		mutex_lock(&priv->lock);
 		map = gntdev_find_map_index(priv, op.index >> PAGE_SHIFT,
