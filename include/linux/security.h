@@ -341,6 +341,7 @@ int security_binder_transfer_file(const struct cred *from,
 				  const struct cred *to, const struct file *file);
 int security_ptrace_access_check(struct task_struct *child, unsigned int mode);
 int security_ptrace_traceme(struct task_struct *parent);
+int security_mm_read_access(struct task_struct *task, unsigned int mode);
 int security_capget(const struct task_struct *target,
 		    kernel_cap_t *effective,
 		    kernel_cap_t *inheritable,
@@ -688,6 +689,12 @@ static inline int security_ptrace_access_check(struct task_struct *child,
 static inline int security_ptrace_traceme(struct task_struct *parent)
 {
 	return cap_ptrace_traceme(parent);
+}
+
+static inline int security_mm_read_access(struct task_struct *task,
+					  unsigned int mode)
+{
+	return 0;
 }
 
 static inline int security_capget(const struct task_struct *target,

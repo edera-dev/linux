@@ -1402,7 +1402,8 @@ static bool may_access_mm(struct mm_struct *mm, struct task_struct *task, unsign
 		return true;
 	if (ptrace_may_access(task, mode))
 		return true;
-	if ((mode & PTRACE_MODE_READ) && perfmon_capable())
+	if ((mode & PTRACE_MODE_READ) && perfmon_capable() &&
+	    !security_mm_read_access(task, mode))
 		return true;
 	return false;
 }

@@ -610,6 +610,23 @@ int security_ptrace_traceme(struct task_struct *parent)
 }
 
 /**
+ * security_mm_read_access() - Check a read-only access granted by CAP_PERFMON
+ * @task: task whose memory is accessed
+ * @mode: PTRACE_MODE flags of the access, read mode
+ *
+ * mm_access() grants a read-only access to the memory of @task to a caller
+ * with CAP_PERFMON even when ptrace_may_access(), and so the
+ * ptrace_access_check hook, refused it. Check that access before it is
+ * granted that way.
+ *
+ * Return: Returns 0 if permission is granted.
+ */
+int security_mm_read_access(struct task_struct *task, unsigned int mode)
+{
+	return call_int_hook(mm_read_access, task, mode);
+}
+
+/**
  * security_capget() - Get the capability sets for a process
  * @target: target process
  * @effective: effective capability set
