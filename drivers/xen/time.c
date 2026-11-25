@@ -142,6 +142,17 @@ bool xen_vcpu_stolen(int vcpu)
 	return per_cpu(xen_runstate, vcpu).state == RUNSTATE_runnable;
 }
 
+/*
+ * return true unless xen last recorded the vcpu as not running; a vcpu
+ * descheduled in user mode can read as running until xen next updates its
+ * runstate from kernel mode, and a vcpu whose runstate area was never
+ * registered always reads as running
+ */
+notrace bool xen_vcpu_running(int vcpu)
+{
+	return per_cpu(xen_runstate, vcpu).state == RUNSTATE_running;
+}
+
 u64 xen_steal_clock(int cpu)
 {
 	struct vcpu_runstate_info state;

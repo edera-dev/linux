@@ -33,6 +33,7 @@ void xen_reboot(int reason);
 void xen_resume_notifier_register(struct notifier_block *nb);
 
 bool xen_vcpu_stolen(int vcpu);
+bool xen_vcpu_running(int vcpu);
 void xen_setup_runstate_info(int cpu);
 void xen_time_setup_guest(void);
 void xen_manage_runstate_time(int action);
