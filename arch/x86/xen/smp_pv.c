@@ -210,13 +210,6 @@ static void __init xen_pv_smp_prepare_cpus(unsigned int max_cpus)
 
 	cpumask_copy(xen_cpu_initialized_map, cpumask_of(0));
 
-	/* Restrict the possible_map according to max_cpus. */
-	while ((num_possible_cpus() > 1) && (num_possible_cpus() > max_cpus)) {
-		for (cpu = nr_cpu_ids - 1; !cpu_possible(cpu); cpu--)
-			continue;
-		set_cpu_possible(cpu, false);
-	}
-
 	for_each_possible_cpu(cpu)
 		set_cpu_present(cpu, true);
 }
