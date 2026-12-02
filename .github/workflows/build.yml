@@ -1,0 +1,100 @@
+name: Build
+
+# Builds the kernel on every pull request and push to an edera/** branch, so a
+# change that breaks it is found when it is proposed and not by the nightly
+# rebase.
+#
+#   - kconfig resolves the config that the nightly judges a branch with, and
+#     fails if a Kconfig dependency the series no longer satisfies drops an
+#     option it needs. It does not compile, so it answers quickly. x86_64 is
+#     judged on Edera's host config and arm64 on defconfig;
+#   - zone builds the zone kernel that every zone boots, for x86_64 and
+#     arm64, from the config in edera-dev/linux-kernel-oci. It leaves out
+#     debug info.
+#
+# Both take their config from the tip of edera-dev/linux-kernel-oci's main
+# branch, so a change there can turn them red without a change here.
+#
+# It has no path filter, so it can be made a required check.
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+    branches: ['edera/**']
+  push:
+    branches: ['edera/**']
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces its older build, but every commit
+# pushed to a branch gets its own: sharing a group would let a third merge
+# cancel the second one's pending build.
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  kconfig:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    name: kconfig (${{ matrix.arch }})
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install toolchains
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev python3 \
+            gcc-aarch64-linux-gnu
+
+      - name: Check the config
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bash .github/scripts/kernel-build.sh --config-only "$ARCH" "$RUNNER_TEMP/obj"
+
+  zone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    name: zone (${{ matrix.arch }})
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install toolchains
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev python3 \
+            gcc-aarch64-linux-gnu
+
+      - name: Build
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bash .github/scripts/zone-build.sh "$ARCH" "$RUNNER_TEMP/obj"
