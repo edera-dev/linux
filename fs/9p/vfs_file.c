@@ -242,17 +242,22 @@ static int v9fs_file_getlock(struct file *filp, struct file_lock *fl)
 {
 	struct p9_getlock glock;
 	struct p9_fid *fid;
+	unsigned char type = fl->c.flc_type;
 	int res = 0;
 
 	fid = filp->private_data;
 	BUG_ON(fid == NULL);
 
+	/* Overwrites the type with F_UNLCK when nothing here conflicts. */
 	posix_test_lock(filp, fl);
 	/*
 	 * if we have a conflicting lock locally, no need to validate
 	 * with server
 	 */
 	if (fl->c.flc_type != F_UNLCK)
+		return res;
+	/* F_OFD_GETLK with F_UNLCK asks only about this open file's locks. */
+	if (type == F_UNLCK)
 		return res;
 
 	/* convert posix lock to p9 tgetlock args */
