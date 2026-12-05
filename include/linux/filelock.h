@@ -208,6 +208,7 @@ int vfs_lock_file(struct file *, unsigned int, struct file_lock *, struct file_l
 int vfs_cancel_lock(struct file *filp, struct file_lock *fl);
 bool vfs_inode_has_locks(struct inode *inode);
 int locks_lock_inode_wait(struct inode *inode, struct file_lock *fl);
+int locks_retry_sleep(unsigned long *delay, unsigned long max);
 
 void locks_init_lease(struct file_lease *);
 void locks_free_lease(struct file_lease *fl);
@@ -363,6 +364,11 @@ static inline bool vfs_inode_has_locks(struct inode *inode)
 }
 
 static inline int locks_lock_inode_wait(struct inode *inode, struct file_lock *fl)
+{
+	return -ENOLCK;
+}
+
+static inline int locks_retry_sleep(unsigned long *delay, unsigned long max)
 {
 	return -ENOLCK;
 }
