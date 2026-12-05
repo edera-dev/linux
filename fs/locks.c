@@ -2427,6 +2427,62 @@ check_fmode_for_setlk(struct file_lock *fl)
 	return 0;
 }
 
+static int is_same_file(const void *filp, struct file *file, unsigned int fd)
+{
+	return file == filp;
+}
+
+/*
+ * Detect close/fcntl races and recover by zapping all POSIX locks
+ * associated with this file and our files_struct, just like on
+ * filp_flush(). There is no need to do that when we're
+ * unlocking though, or for OFD locks. A request that failed needs it too
+ * when its ->lock left a lock that carries this file, unless another fd still
+ * has the file open, because closing that one removes the lock.
+ */
+static int fcntl_setlk_recover(struct file *filp, unsigned int fd,
+			       struct file_lock *file_lock, int error)
+{
+	struct files_struct *files = current->files;
+	struct file *f;
+
+	if (file_lock->c.flc_type == F_UNLCK ||
+	    (file_lock->c.flc_flags & FL_OFDLCK))
+		return error;
+	if (error && !filp->f_op->lock)
+		return error;
+	/*
+	 * We need that spin_lock here - it prevents reordering between
+	 * update of i_flctx->flc_posix and check for it done in
+	 * close(). rcu_read_lock() wouldn't do.
+	 */
+	spin_lock(&files->file_lock);
+	f = files_lookup_fd_locked(files, fd);
+	spin_unlock(&files->file_lock);
+	if (f == filp)
+		return error;
+
+	if (error) {
+		struct file_lock_context *ctx;
+		struct file_lock *fl;
+		bool found = false;
+
+		ctx = locks_inode_context(file_inode(filp));
+		if (!ctx || iterate_fd(files, 0, is_same_file, filp))
+			return error;
+		spin_lock(&ctx->flc_lock);
+		for_each_file_lock(fl, &ctx->flc_posix) {
+			if (fl->c.flc_file == filp && fl->c.flc_owner == files)
+				found = true;
+		}
+		spin_unlock(&ctx->flc_lock);
+		if (!found)
+			return error;
+	}
+	locks_remove_posix(filp, files);
+	return -EBADF;
+}
+
 /* Apply the lock described by l to an open file descriptor.
  * This implements both the F_SETLK and F_SETLKW commands of fcntl().
  */
@@ -2435,7 +2491,6 @@ int fcntl_setlk(unsigned int fd, struct file *filp, unsigned int cmd,
 {
 	struct file_lock *file_lock = locks_alloc_lock();
 	struct inode *inode = file_inode(filp);
-	struct file *f;
 	int error;
 
 	if (file_lock == NULL)
@@ -2478,28 +2533,7 @@ int fcntl_setlk(unsigned int fd, struct file *filp, unsigned int cmd,
 
 	error = do_lock_file_wait(filp, cmd, file_lock);
 
-	/*
-	 * Detect close/fcntl races and recover by zapping all POSIX locks
-	 * associated with this file and our files_struct, just like on
-	 * filp_flush(). There is no need to do that when we're
-	 * unlocking though, or for OFD locks.
-	 */
-	if (!error && file_lock->c.flc_type != F_UNLCK &&
-	    !(file_lock->c.flc_flags & FL_OFDLCK)) {
-		struct files_struct *files = current->files;
-		/*
-		 * We need that spin_lock here - it prevents reordering between
-		 * update of i_flctx->flc_posix and check for it done in
-		 * close(). rcu_read_lock() wouldn't do.
-		 */
-		spin_lock(&files->file_lock);
-		f = files_lookup_fd_locked(files, fd);
-		spin_unlock(&files->file_lock);
-		if (f != filp) {
-			locks_remove_posix(filp, files);
-			error = -EBADF;
-		}
-	}
+	error = fcntl_setlk_recover(filp, fd, file_lock, error);
 out:
 	trace_fcntl_setlk(inode, file_lock, error);
 	locks_free_lock(file_lock);
@@ -2557,7 +2591,6 @@ int fcntl_setlk64(unsigned int fd, struct file *filp, unsigned int cmd,
 		struct flock64 *flock)
 {
 	struct file_lock *file_lock = locks_alloc_lock();
-	struct file *f;
 	int error;
 
 	if (file_lock == NULL)
@@ -2600,28 +2633,7 @@ int fcntl_setlk64(unsigned int fd, struct file *filp, unsigned int cmd,
 
 	error = do_lock_file_wait(filp, cmd, file_lock);
 
-	/*
-	 * Detect close/fcntl races and recover by zapping all POSIX locks
-	 * associated with this file and our files_struct, just like on
-	 * filp_flush(). There is no need to do that when we're
-	 * unlocking though, or for OFD locks.
-	 */
-	if (!error && file_lock->c.flc_type != F_UNLCK &&
-	    !(file_lock->c.flc_flags & FL_OFDLCK)) {
-		struct files_struct *files = current->files;
-		/*
-		 * We need that spin_lock here - it prevents reordering between
-		 * update of i_flctx->flc_posix and check for it done in
-		 * close(). rcu_read_lock() wouldn't do.
-		 */
-		spin_lock(&files->file_lock);
-		f = files_lookup_fd_locked(files, fd);
-		spin_unlock(&files->file_lock);
-		if (f != filp) {
-			locks_remove_posix(filp, files);
-			error = -EBADF;
-		}
-	}
+	error = fcntl_setlk_recover(filp, fd, file_lock, error);
 out:
 	locks_free_lock(file_lock);
 	return error;
