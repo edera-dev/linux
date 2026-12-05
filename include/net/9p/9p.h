@@ -514,6 +514,16 @@ struct p9_iattr_dotl {
 
 #define P9_LOCK_FLAGS_BLOCK 1
 #define P9_LOCK_FLAGS_RECLAIM 2
+/* Edera extension: the kind of lock in the top two bits, sent only to a
+ * server that keeps the kinds apart. Kind 0 is a POSIX lock, which is what
+ * every other client sends, and kind 3 is reserved. A refused flock
+ * conversion drops the old flock, as flock(2) allows, and the client drops
+ * it too, but one that fails with an error keeps it.
+ */
+#define P9_LOCK_FLAGS_KIND(kind) ((u32)(kind) << 30)
+#define P9_LOCK_KIND_POSIX 0
+#define P9_LOCK_KIND_OFD 1
+#define P9_LOCK_KIND_FLOCK 2
 
 /* struct p9_flock: POSIX lock structure
  * @type - type of lock
@@ -539,6 +549,8 @@ struct p9_flock {
  * @length - number of bytes
  * @proc_id - process id which wants to take lock
  * @client_id - client id
+ * A server that keeps the lock kinds apart tests @type, and gets a Tgetlock
+ * only after the client found no conflict among its own locks.
  */
 
 struct p9_getlock {
