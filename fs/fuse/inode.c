@@ -1348,6 +1348,8 @@ static void process_init_reply(struct fuse_args *args, int error)
 				if (!(flags & FUSE_POSIX_LOCKS))
 					fc->no_flock = 1;
 			}
+			if (flags & FUSE_EDERA_LOCK_RETRY)
+				fc->lock_retry = 1;
 			if (flags & FUSE_ATOMIC_O_TRUNC)
 				fc->atomic_o_trunc = 1;
 			if (arg->minor >= 9) {
@@ -1505,7 +1507,8 @@ static struct fuse_init_args *fuse_new_init(struct fuse_mount *fm)
 		FUSE_SECURITY_CTX | FUSE_CREATE_SUPP_GROUP |
 		FUSE_HAS_EXPIRE_ONLY | FUSE_DIRECT_IO_ALLOW_MMAP |
 		FUSE_NO_EXPORT_SUPPORT | FUSE_HAS_RESEND | FUSE_ALLOW_IDMAP |
-		FUSE_REQUEST_TIMEOUT;
+		FUSE_REQUEST_TIMEOUT |
+		FUSE_EDERA_LOCK_RETRY;
 #ifdef CONFIG_FUSE_DAX
 	if (fm->fc->dax)
 		flags |= FUSE_MAP_ALIGNMENT;
