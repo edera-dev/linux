@@ -178,6 +178,7 @@ static int p9_xen_create(struct p9_client *client, const char *addr, char *args)
 	list_for_each_entry(priv, &xen_9pfs_devs, list) {
 		if (!strcmp(priv->tag, tag)) {
 			priv->client = client;
+			client->trans = priv;
 			read_unlock(&xen_9pfs_lock);
 			return 0;
 		}
@@ -189,16 +190,26 @@ static int p9_xen_create(struct p9_client *client, const char *addr, char *args)
 static void p9_xen_close(struct p9_client *client)
 {
 	struct xen_9pfs_front_priv *priv;
+	int i;
 
 	read_lock(&xen_9pfs_lock);
 	list_for_each_entry(priv, &xen_9pfs_devs, list) {
-		if (priv->client == client) {
-			priv->client = NULL;
-			read_unlock(&xen_9pfs_lock);
-			return;
-		}
+		if (priv == client->trans)
+			break;
 	}
 	read_unlock(&xen_9pfs_lock);
+	if (list_entry_is_head(priv, &xen_9pfs_devs, list))
+		return;
+	/* A new mount of the device can have replaced this client already. */
+	cmpxchg(&priv->client, client, NULL);
+	/* A response worker can still be using the client. */
+	down_read(&priv->rings_sem);
+	for (i = 0; i < XEN_9PFS_NUM_RINGS; i++) {
+		if (!priv->rings[i].intf)
+			break;
+		flush_work(&priv->rings[i].work);
+	}
+	up_read(&priv->rings_sem);
 }
 
 static bool p9_xen_write_todo(struct xen_9pfs_dataring *ring, RING_IDX size)
@@ -291,7 +302,6 @@ again:
 	spin_unlock_irqrestore(&ring->lock, flags);
 	notify_remote_via_irq(ring->irq);
 	up_read(&priv->rings_sem);
-	p9_req_put(client, p9_req);
 
 	return 0;
 }
@@ -302,6 +312,7 @@ static void p9_xen_response(struct work_struct *work)
 	struct xen_9pfs_dataring *ring;
 	RING_IDX cons, prod, masked_cons, masked_prod;
 	struct xen_9pfs_header h;
+	struct p9_client *client;
 	struct p9_req_t *req;
 	int status;
 
@@ -350,7 +361,12 @@ static void p9_xen_response(struct work_struct *work)
 			continue;
 		}
 
-		req = p9_tag_lookup(priv->client, h.tag);
+		/*
+		 * p9_xen_close() clears it, then waits for this worker, and a
+		 * new mount can set it during the run.
+		 */
+		client = READ_ONCE(priv->client);
+		req = client ? p9_tag_lookup(client, h.tag) : NULL;
 		if (!req || req->status != REQ_STATUS_SENT) {
 			dev_warn(&priv->dev->dev, "Wrong req tag=%x\n", h.tag);
 			cons += h.size;
@@ -363,10 +379,11 @@ static void p9_xen_response(struct work_struct *work)
 			dev_warn(&priv->dev->dev,
 				 "requested packet size too big: %d for tag %d with capacity %zd\n",
 				 h.size, h.tag, req->rc.capacity);
-			WRITE_ONCE(req->status, REQ_STATUS_ERROR);
+			status = REQ_STATUS_ERROR;
 			goto recv_error;
 		}
 
+		status = REQ_STATUS_RCVD;
 		req->rc.size = h.size;
 		req->rc.id = h.id;
 		req->rc.tag = h.tag;
@@ -383,10 +400,18 @@ recv_error:
 		cons += h.size;
 		ring->intf->in_cons = cons;
 
-		status = (req->status != REQ_STATUS_ERROR) ?
-			REQ_STATUS_RCVD : REQ_STATUS_ERROR;
-
-		p9_client_cb(priv->client, req, status);
+		/*
+		 * The request held the client's transport reference until now,
+		 * so its tag was not reused while the server could answer it.
+		 * p9_xen_cancelled() can drop that reference first.
+		 */
+		if (cmpxchg(&req->status, REQ_STATUS_SENT, status) !=
+		    REQ_STATUS_SENT) {
+			p9_req_put(client, req);
+			continue;
+		}
+		p9_client_cb(client, req, status);
+		p9_req_put(client, req);
 	}
 }
 
@@ -407,6 +432,15 @@ static int p9_xen_cancelled(struct p9_client *client, struct p9_req_t *req)
 		ring = &priv->rings[req->tc.tag % XEN_9PFS_NUM_RINGS];
 		schedule_work(&ring->work);
 		flush_work(&ring->work);
+		/*
+		 * An answer that the response worker has not claimed yet loses
+		 * its request here. The hook drops the reference only while
+		 * connected, because a disconnect fails every sent request
+		 * itself.
+		 */
+		if (cmpxchg(&req->status, REQ_STATUS_SENT,
+			    REQ_STATUS_FLSHD) == REQ_STATUS_SENT)
+			p9_req_put(client, req);
 	}
 	up_read(&priv->rings_sem);
 	return 0;
@@ -538,6 +572,7 @@ static void xen_9pfs_front_fail_sent(struct p9_client *client)
 		list_del(&req->req_list);
 		req->t_err = -EIO;
 		p9_client_cb(client, req, REQ_STATUS_ERROR);
+		p9_req_put(client, req);
 	}
 }
 
