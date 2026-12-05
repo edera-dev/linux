@@ -127,6 +127,7 @@ static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 	uint8_t status = P9_LOCK_ERROR;
 	int res = 0;
 	struct v9fs_session_info *v9ses;
+	unsigned long delay = 0;
 
 	fid = filp->private_data;
 	BUG_ON(fid == NULL);
@@ -176,9 +177,9 @@ static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 			break;
 		if (status == P9_LOCK_BLOCKED && !IS_SETLKW(cmd))
 			break;
-		if (schedule_timeout_interruptible(v9ses->session_lock_timeout)
-				!= 0)
-			break;
+		res = locks_retry_sleep(&delay, v9ses->session_lock_timeout);
+		if (res < 0)
+			goto out_unlock;
 		/*
 		 * p9_client_lock_dotl overwrites flock.client_id with the
 		 * server message, free and reuse the client name
