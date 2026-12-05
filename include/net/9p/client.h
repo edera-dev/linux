@@ -143,6 +143,12 @@ struct p9_client {
 	struct list_head shared_list;
 	char *shared_key;
 
+	/* Set by the transport at mount when the server keeps the kinds of
+	 * lock apart, so each Tlock can carry its kind in P9_LOCK_FLAGS_KIND().
+	 * It never changes for a mounted client.
+	 */
+	bool lock_kinds;
+
 	char name[__NEW_UTS_LEN + 1];
 };
 
