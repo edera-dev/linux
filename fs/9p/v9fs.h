@@ -160,6 +160,10 @@ struct v9fs_inode {
 	struct p9_qid qid;
 	unsigned int cache_validity;
 	struct mutex v_mutex;
+	/* The lock requests in flight, where those of an owner never overlap. */
+	spinlock_t lock_req_lock;
+	struct list_head lock_reqs;
+	wait_queue_head_t lock_req_wq;
 };
 
 static inline struct v9fs_inode *V9FS_I(const struct inode *inode)
