@@ -2118,6 +2118,30 @@ int locks_lock_inode_wait(struct inode *inode, struct file_lock *fl)
 EXPORT_SYMBOL(locks_lock_inode_wait);
 
 /**
+ * locks_retry_sleep - sleep before asking a server again for a lock it refused
+ * @delay: jiffies to sleep, 0 before the first retry, doubled up to @max on
+ *	return
+ * @max: the largest delay, in jiffies
+ *
+ * The first sleep is 10 ms, or @max if that is shorter. The sleep is
+ * interruptible and freezable.
+ *
+ * Return: 0, or -ERESTARTSYS if a signal ended the sleep.
+ */
+int locks_retry_sleep(unsigned long *delay, unsigned long max)
+{
+	if (!*delay)
+		*delay = min(msecs_to_jiffies(10), max);
+	__set_current_state(TASK_INTERRUPTIBLE | TASK_FREEZABLE);
+	schedule_timeout(*delay);
+	if (signal_pending(current))
+		return -ERESTARTSYS;
+	*delay = min(*delay * 2, max);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(locks_retry_sleep);
+
+/**
  *	sys_flock: - flock() system call.
  *	@fd: the file descriptor to lock.
  *	@cmd: the type of lock to apply.
