@@ -89,6 +89,8 @@ struct xen_9pfs_front_priv {
 	 */
 	struct rw_semaphore rings_sem;
 	bool connected;
+	/* The backend advertises feature-lock-kind. */
+	bool feature_lock_kind;
 
 	/* Session chunks saved at the last suspend, in guest memory so that
 	 * they survive into a restored or forked domain.
@@ -179,6 +181,7 @@ static int p9_xen_create(struct p9_client *client, const char *addr, char *args)
 		if (!strcmp(priv->tag, tag)) {
 			priv->client = client;
 			client->trans = priv;
+			client->lock_kinds = priv->feature_lock_kind;
 			read_unlock(&xen_9pfs_lock);
 			return 0;
 		}
@@ -241,6 +244,19 @@ static bool p9_xen_ready(struct p9_client *client)
 	return ready;
 }
 
+/*
+ * A backend with feature-lock-kind answers each request on the ring it read
+ * it from and serves each ring in order, so with it every Tlock shares ring 0,
+ * and a lock request never overtakes one whose answer its task gave up.
+ */
+static unsigned int p9_xen_ring_num(struct xen_9pfs_front_priv *priv,
+				    struct p9_req_t *req)
+{
+	if (READ_ONCE(priv->feature_lock_kind) && req->tc.id == P9_TLOCK)
+		return 0;
+	return req->tc.tag % XEN_9PFS_NUM_RINGS;
+}
+
 static int p9_xen_request(struct p9_client *client, struct p9_req_t *p9_req)
 {
 	struct xen_9pfs_front_priv *priv;
@@ -264,7 +280,20 @@ lookup:
 		goto lookup;
 	}
 
-	num = p9_req->tc.tag % XEN_9PFS_NUM_RINGS;
+	num = p9_xen_ring_num(priv, p9_req);
+	/*
+	 * Such a backend answers a Tflush on the ring of the request it flushes
+	 * after that request, so the Rflush cannot overtake its answer.
+	 */
+	if (p9_req->tc.id == P9_TFLUSH && READ_ONCE(priv->feature_lock_kind)) {
+		u16 oldtag = get_unaligned_le16(p9_req->tc.sdata + 7);
+		struct p9_req_t *old = p9_tag_lookup(client, oldtag);
+
+		if (old) {
+			num = p9_xen_ring_num(priv, old);
+			p9_req_put(client, old);
+		}
+	}
 	ring = &priv->rings[num];
 
 again:
@@ -429,7 +458,7 @@ static int p9_xen_cancelled(struct p9_client *client, struct p9_req_t *req)
 		return 0;
 	down_read(&priv->rings_sem);
 	if (READ_ONCE(priv->connected)) {
-		ring = &priv->rings[req->tc.tag % XEN_9PFS_NUM_RINGS];
+		ring = &priv->rings[p9_xen_ring_num(priv, req)];
 		schedule_work(&ring->work);
 		flush_work(&ring->work);
 		/*
@@ -937,6 +966,8 @@ static int xen_9pfs_front_init(struct xenbus_device *dev)
 		return -ENOMEM;
 	priv->dev = dev;
 	priv->ring_order = max_ring_order;
+	priv->feature_lock_kind = xenbus_read_unsigned(dev->otherend,
+						       "feature-lock-kind", 0);
 	init_rwsem(&priv->rings_sem);
 	INIT_LIST_HEAD(&priv->session);
 	init_completion(&priv->ctl_done);
@@ -976,6 +1007,7 @@ static int xen_9pfs_front_init(struct xenbus_device *dev)
 static int xen_9pfs_front_reconnect(struct xenbus_device *dev,
 				    struct xen_9pfs_front_priv *priv)
 {
+	bool feature_lock_kind;
 	int ret, i;
 
 	if (xenbus_read_unsigned(dev->otherend, "max-rings", 0) <
@@ -986,6 +1018,16 @@ static int xen_9pfs_front_reconnect(struct xenbus_device *dev,
 				 "backend cannot serve the rings in use");
 		return -EINVAL;
 	}
+
+	/* A restore can bring a different backend, which later mounts use.
+	 * A mounted client keeps the lock kinds it started with, because
+	 * switching would strand the locks that it already holds.
+	 */
+	feature_lock_kind = xenbus_read_unsigned(dev->otherend,
+						 "feature-lock-kind", 0);
+	write_lock(&xen_9pfs_lock);
+	priv->feature_lock_kind = feature_lock_kind;
+	write_unlock(&xen_9pfs_lock);
 
 	down_write(&priv->rings_sem);
 	for (i = 0; i < XEN_9PFS_NUM_RINGS; i++) {
