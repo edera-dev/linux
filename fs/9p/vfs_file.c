@@ -120,6 +120,25 @@ static int v9fs_file_lock(struct file *filp, int cmd, struct file_lock *fl)
 	return 0;
 }
 
+/* The 9P lock type for a VFS lock type. */
+static u8 v9fs_lock_type(unsigned char type)
+{
+	switch (type) {
+	case F_RDLCK:
+		return P9_LOCK_TYPE_RDLCK;
+	case F_WRLCK:
+		return P9_LOCK_TYPE_WRLCK;
+	default:
+		return P9_LOCK_TYPE_UNLCK;
+	}
+}
+
+/* The 9P length of @start..@end, where 0 runs to the end of the file. */
+static u64 v9fs_lock_length(loff_t start, loff_t end)
+{
+	return end == OFFSET_MAX ? 0 : end - start + 1;
+}
+
 static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 {
 	struct p9_flock flock;
@@ -128,6 +147,11 @@ static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 	int res = 0;
 	struct v9fs_session_info *v9ses;
 	unsigned long delay = 0;
+	/*
+	 * Taking the lock widens @fl when it merges with an adjacent one, so
+	 * the server request and any undo use the range asked for.
+	 */
+	loff_t start = fl->fl_start, end = fl->fl_end;
 
 	fid = filp->private_data;
 	BUG_ON(fid == NULL);
@@ -140,23 +164,9 @@ static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 
 	/* convert posix lock to p9 tlock args */
 	memset(&flock, 0, sizeof(flock));
-	/* map the lock type */
-	switch (fl->c.flc_type) {
-	case F_RDLCK:
-		flock.type = P9_LOCK_TYPE_RDLCK;
-		break;
-	case F_WRLCK:
-		flock.type = P9_LOCK_TYPE_WRLCK;
-		break;
-	case F_UNLCK:
-		flock.type = P9_LOCK_TYPE_UNLCK;
-		break;
-	}
-	flock.start = fl->fl_start;
-	if (fl->fl_end == OFFSET_MAX)
-		flock.length = 0;
-	else
-		flock.length = fl->fl_end - fl->fl_start + 1;
+	flock.type = v9fs_lock_type(fl->c.flc_type);
+	flock.start = start;
+	flock.length = v9fs_lock_length(start, end);
 	flock.proc_id = fl->c.flc_pid;
 	flock.client_id = fid->clnt->name;
 	if (IS_SETLKW(cmd))
@@ -216,6 +226,8 @@ out_unlock:
 		unsigned char type = fl->c.flc_type;
 
 		fl->c.flc_type = F_UNLCK;
+		fl->fl_start = start;
+		fl->fl_end = end;
 		/* Even if this fails we want to return the remote error */
 		locks_lock_file_wait(filp, fl);
 		fl->c.flc_type = type;
@@ -247,10 +259,7 @@ static int v9fs_file_getlock(struct file *filp, struct file_lock *fl)
 	memset(&glock, 0, sizeof(glock));
 	glock.type  = P9_LOCK_TYPE_UNLCK;
 	glock.start = fl->fl_start;
-	if (fl->fl_end == OFFSET_MAX)
-		glock.length = 0;
-	else
-		glock.length = fl->fl_end - fl->fl_start + 1;
+	glock.length = v9fs_lock_length(fl->fl_start, fl->fl_end);
 	glock.proc_id = fl->c.flc_pid;
 	glock.client_id = fid->clnt->name;
 
