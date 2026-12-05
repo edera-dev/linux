@@ -233,6 +233,9 @@ struct inode *v9fs_alloc_inode(struct super_block *sb)
 		return NULL;
 	v9inode->cache_validity = 0;
 	mutex_init(&v9inode->v_mutex);
+	spin_lock_init(&v9inode->lock_req_lock);
+	INIT_LIST_HEAD(&v9inode->lock_reqs);
+	init_waitqueue_head(&v9inode->lock_req_wq);
 	return &v9inode->netfs.inode;
 }
 
