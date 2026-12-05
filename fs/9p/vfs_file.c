@@ -139,6 +139,136 @@ static u64 v9fs_lock_length(loff_t start, loff_t end)
 	return end == OFFSET_MAX ? 0 : end - start + 1;
 }
 
+/* A lock request in flight. */
+struct v9fs_lock_req {
+	struct list_head list;
+	fl_owner_t owner;
+	loff_t start;
+	loff_t end;
+};
+
+/* A range that a POSIX lock owner held before a request changed it. */
+struct v9fs_held_lock {
+	loff_t start;
+	loff_t end;
+	pid_t pid;
+	unsigned char type;
+};
+
+/* A request on @fl's range for @fl's owner and file that never waits. */
+static void v9fs_init_lock_like(struct file_lock *piece, struct file *filp,
+				struct file_lock *fl)
+{
+	locks_init_lock(piece);
+	piece->c.flc_owner = fl->c.flc_owner;
+	piece->c.flc_flags = fl->c.flc_flags & ~FL_SLEEP;
+	piece->c.flc_pid = fl->c.flc_pid;
+	piece->c.flc_file = filp;
+	piece->c.flc_type = fl->c.flc_type;
+	piece->fl_start = fl->fl_start;
+	piece->fl_end = fl->fl_end;
+}
+
+/* Take @fl here, but fail with -EAGAIN rather than wait for a conflict. */
+static int v9fs_lock_nowait(struct file *filp, struct file_lock *fl)
+{
+	unsigned int flags = fl->c.flc_flags;
+	int res;
+
+	fl->c.flc_flags &= ~FL_SLEEP;
+	res = locks_lock_file_wait(filp, fl);
+	fl->c.flc_flags = flags;
+	return res;
+}
+
+/*
+ * Set each part of @start..@end for @fl's owner here to @type, but give the
+ * @n ranges in @held back their own type and pid, so F_UNLCK puts back what
+ * the owner held and unlocks the rest, and F_RDLCK takes the gaps between
+ * them. It goes through @filp, which stays open for the request, so what it
+ * sets never outlives its file, and fcntl_setlk_recover() removes a POSIX
+ * lock that it sets after a racing close. Every part is tried, and the first
+ * error is returned.
+ */
+static int v9fs_set_held_locks(struct file *filp, struct file_lock *fl,
+			       loff_t start, loff_t end,
+			       const struct v9fs_held_lock *held, int n,
+			       unsigned char type)
+{
+	struct file_lock piece;
+	loff_t next = start;
+	int i = 0, res = 0, err;
+
+	v9fs_init_lock_like(&piece, filp, fl);
+	/* Each step is a held range or the gap before the next one. */
+	for (;;) {
+		loff_t step_end = i < n ? held[i].start - 1 : end;
+
+		piece.c.flc_type = type;
+		piece.c.flc_pid = fl->c.flc_pid;
+		if (i < n && held[i].start == next) {
+			piece.c.flc_type = held[i].type;
+			piece.c.flc_pid = held[i].pid;
+			step_end = held[i].end;
+			i++;
+		}
+		piece.fl_start = next;
+		piece.fl_end = step_end;
+		err = locks_lock_file_wait(filp, &piece);
+		if (!res)
+			res = err;
+		if (step_end == end)
+			break;
+		/*
+		 * A close unlocks what a killed task leaves of a long list,
+		 * but an open file description can outlive the task, so an
+		 * undo for one always finishes.
+		 */
+		if (i > 1024 && fatal_signal_pending(current) &&
+		    (type != F_UNLCK || fl->c.flc_owner != filp))
+			return -ERESTARTSYS;
+		next = step_end + 1;
+		cond_resched();
+	}
+	return res;
+}
+
+/* Unlock @flock's range on the server for a lock that this kernel lacks. */
+static void v9fs_unlock_server(struct p9_fid *fid,
+			       const struct p9_flock *flock)
+{
+	struct p9_flock req = *flock;
+	u8 status;
+
+	req.type = P9_LOCK_TYPE_UNLCK;
+	req.flags &= ~P9_LOCK_FLAGS_BLOCK;
+	p9_client_lock_dotl(fid, &req, &status);
+}
+
+/*
+ * Start @req unless its owner has one in flight on @v9inode for a range that
+ * overlaps, between the local step and the grant or revert. The second would
+ * take what the first raised here for a lock that the owner holds, and the
+ * revert of one would undo the other.
+ */
+static bool v9fs_start_lock_req(struct v9fs_inode *v9inode,
+				struct v9fs_lock_req *req)
+{
+	struct v9fs_lock_req *other;
+	bool start = true;
+
+	spin_lock(&v9inode->lock_req_lock);
+	list_for_each_entry(other, &v9inode->lock_reqs, list) {
+		if (other->owner == req->owner &&
+		    other->start <= req->end && other->end >= req->start)
+			start = false;
+	}
+	if (start)
+		list_add(&req->list, &v9inode->lock_reqs);
+	spin_unlock(&v9inode->lock_req_lock);
+	return start;
+}
+
 static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 {
 	struct p9_flock flock;
@@ -146,7 +276,16 @@ static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 	uint8_t status = P9_LOCK_ERROR;
 	int res = 0;
 	struct v9fs_session_info *v9ses;
+	struct v9fs_inode *v9inode = V9FS_I(file_inode(filp));
+	struct v9fs_lock_req req = {
+		.owner = fl->c.flc_owner,
+		.start = fl->fl_start,
+		.end = fl->fl_end,
+	};
 	unsigned long delay = 0;
+	struct v9fs_held_lock *held = NULL;
+	int nheld = 0, cap = 0;
+	bool lower, conflict, blocked;
 	/*
 	 * Taking the lock widens @fl when it merges with an adjacent one, so
 	 * the server request and any undo use the range asked for.
@@ -157,10 +296,6 @@ static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 	BUG_ON(fid == NULL);
 
 	BUG_ON((fl->c.flc_flags & FL_POSIX) != FL_POSIX);
-
-	res = locks_lock_file_wait(filp, fl);
-	if (res < 0)
-		goto out;
 
 	/* convert posix lock to p9 tlock args */
 	memset(&flock, 0, sizeof(flock));
@@ -174,67 +309,159 @@ static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 
 	v9ses = v9fs_inode2v9ses(file_inode(filp));
 
-	/*
-	 * if its a blocked request and we get P9_LOCK_BLOCKED as the status
-	 * for lock request, keep on trying
-	 */
-	for (;;) {
-		res = p9_client_lock_dotl(fid, &flock, &status);
+again:
+	conflict = false;
+	blocked = false;
+	if (fl->c.flc_type != F_UNLCK) {
+		res = wait_event_killable(v9inode->lock_req_wq,
+					  v9fs_start_lock_req(v9inode, &req));
 		if (res < 0)
-			goto out_unlock;
-
-		if (status != P9_LOCK_BLOCKED)
-			break;
-		if (status == P9_LOCK_BLOCKED && !IS_SETLKW(cmd))
-			break;
-		res = locks_retry_sleep(&delay, v9ses->session_lock_timeout);
-		if (res < 0)
-			goto out_unlock;
+			goto out;
+	}
+	if (fl->c.flc_type == F_UNLCK) {
+		res = locks_lock_file_wait(filp, fl);
+	} else {
 		/*
-		 * p9_client_lock_dotl overwrites flock.client_id with the
-		 * server message, free and reuse the client name
+		 * Raise the owner's locks here before the server answers, and
+		 * lower them only after a grant, so a failed request lowers
+		 * them back to what it recorded, which cannot conflict, and
+		 * the server, which changes nothing when it refuses, agrees.
 		 */
-		if (flock.client_id != fid->clnt->name) {
-			kfree(flock.client_id);
-			flock.client_id = fid->clnt->name;
+		for (;;) {
+			struct file_lock_context *ctx;
+			struct v9fs_held_lock *h;
+			struct file_lock *cur;
+
+			nheld = 0;
+			lower = false;
+			ctx = locks_inode_context(file_inode(filp));
+			if (ctx) {
+				/* An owner's locks are in start order. */
+				spin_lock(&ctx->flc_lock);
+				for_each_file_lock(cur, &ctx->flc_posix) {
+					if (cur->c.flc_owner != fl->c.flc_owner ||
+					    cur->fl_end < start ||
+					    cur->fl_start > end)
+						continue;
+					if (cur->c.flc_type == F_WRLCK)
+						lower = fl->c.flc_type == F_RDLCK;
+					if (nheld++ >= cap)
+						continue;
+					h = &held[nheld - 1];
+					h->start = max(cur->fl_start, start);
+					h->end = min(cur->fl_end, end);
+					h->pid = cur->c.flc_pid;
+					h->type = cur->c.flc_type;
+				}
+				spin_unlock(&ctx->flc_lock);
+			}
+			if (nheld <= cap)
+				break;
+			kvfree(held);
+			held = kvmalloc_array(nheld, sizeof(*held),
+					      GFP_KERNEL_ACCOUNT);
+			if (!held) {
+				res = -ENOLCK;
+				goto done;
+			}
+			cap = nheld;
+		}
+		if (lower) {
+			/*
+			 * A read lock over the owner's write locks keeps them
+			 * until the grant lowers them.
+			 */
+			res = v9fs_set_held_locks(filp, fl, start, end, held,
+						  nheld, F_RDLCK);
+			if (res < 0)
+				v9fs_set_held_locks(filp, fl, start, end, held,
+						    nheld, F_UNLCK);
+		} else {
+			res = v9fs_lock_nowait(filp, fl);
+			fl->fl_start = start;
+			fl->fl_end = end;
+		}
+	}
+	if (res < 0) {
+		conflict = res == -EAGAIN;
+		goto done;
+	}
+
+	res = p9_client_lock_dotl(fid, &flock, &status);
+	if (res == 0) {
+		/* map 9p status to VFS status */
+		switch (status) {
+		case P9_LOCK_SUCCESS:
+			break;
+		case P9_LOCK_BLOCKED:
+			blocked = true;
+			res = -EAGAIN;
+			break;
+		default:
+			p9_debug(P9_DEBUG_ERROR, "unknown lock status code: %d\n",
+				 status);
+			fallthrough;
+		case P9_LOCK_ERROR:
+		case P9_LOCK_GRACE:
+			res = -ENOLCK;
+			break;
 		}
 	}
 
-	/* map 9p status to VFS status */
-	switch (status) {
-	case P9_LOCK_SUCCESS:
-		res = 0;
-		break;
-	case P9_LOCK_BLOCKED:
-		res = -EAGAIN;
-		break;
-	default:
-		p9_debug(P9_DEBUG_ERROR, "unknown lock status code: %d\n", status);
-		fallthrough;
-	case P9_LOCK_ERROR:
-	case P9_LOCK_GRACE:
-		res = -ENOLCK;
-		break;
+	if (res == 0 && fl->c.flc_type != F_UNLCK) {
+		/*
+		 * The grant only lowers what the owner raised above, but it
+		 * also puts back a lock that a racing unlock, or close of
+		 * another fd, removed, so that a later close unlocks it on the
+		 * server too. If another owner took the range in between,
+		 * neither side keeps it.
+		 */
+		res = v9fs_lock_nowait(filp, fl);
+		if (res < 0) {
+			conflict = res == -EAGAIN;
+			v9fs_set_held_locks(filp, fl, start, end, NULL, 0,
+					    F_UNLCK);
+			v9fs_unlock_server(fid, &flock);
+		}
+	} else if (res < 0 && fl->c.flc_type != F_UNLCK) {
+		/*
+		 * incase server returned error for lock request, revert
+		 * it locally. Even if this fails we want to return the remote
+		 * error.
+		 */
+		v9fs_set_held_locks(filp, fl, start, end, held, nheld,
+				    F_UNLCK);
 	}
 
-out_unlock:
-	/*
-	 * incase server returned error for lock request, revert
-	 * it locally
-	 */
-	if (res < 0 && fl->c.flc_type != F_UNLCK) {
-		unsigned char type = fl->c.flc_type;
-
-		fl->c.flc_type = F_UNLCK;
-		fl->fl_start = start;
-		fl->fl_end = end;
-		/* Even if this fails we want to return the remote error */
-		locks_lock_file_wait(filp, fl);
-		fl->c.flc_type = type;
+done:
+	if (fl->c.flc_type != F_UNLCK) {
+		spin_lock(&v9inode->lock_req_lock);
+		list_del(&req.list);
+		spin_unlock(&v9inode->lock_req_lock);
+		wake_up_all(&v9inode->lock_req_wq);
 	}
-	if (flock.client_id != fid->clnt->name)
-		kfree(flock.client_id);
+	if (IS_SETLKW(cmd) && conflict) {
+		struct file_lock probe;
+
+		/* Wait for the conflict without taking anything. */
+		v9fs_init_lock_like(&probe, filp, fl);
+		probe.c.flc_flags |= FL_ACCESS | FL_SLEEP;
+		res = locks_lock_file_wait(filp, &probe);
+		if (res == 0)
+			goto again;
+	} else if (IS_SETLKW(cmd) && blocked) {
+		/*
+		 * if its a blocked request and we get P9_LOCK_BLOCKED as the
+		 * status for lock request, keep on trying. The revert above
+		 * runs before the sleep, so no other owner here waits for a
+		 * lock that the server has not granted.
+		 */
+		res = locks_retry_sleep(&delay, v9ses->session_lock_timeout);
+		if (res == 0)
+			goto again;
+	}
 out:
+	kvfree(held);
 	return res;
 }
 
