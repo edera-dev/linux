@@ -2591,6 +2591,8 @@ static int fuse_setlk(struct file *file, struct file_lock *fl, int flock)
 	int opcode = (fl->c.flc_flags & FL_SLEEP) ? FUSE_SETLKW : FUSE_SETLK;
 	struct pid *pid = fl->c.flc_type != F_UNLCK ? task_tgid(current) : NULL;
 	pid_t pid_nr = pid_nr_ns(pid, fm->fc->pid_ns);
+	unsigned long delay = 0;
+	bool polling = false;
 	int err;
 
 	if (fl->fl_lmops && fl->fl_lmops->lm_grant) {
@@ -2598,8 +2600,22 @@ static int fuse_setlk(struct file *file, struct file_lock *fl, int flock)
 		return -ENOLCK;
 	}
 
-	fuse_lk_fill(&args, file, fl, opcode, pid_nr, flock, &inarg);
-	err = fuse_simple_request(fm, &args);
+	for (;;) {
+		memset(&args, 0, sizeof(args));
+		fuse_lk_fill(&args, file, fl, opcode, pid_nr, flock, &inarg);
+		err = fuse_simple_request(fm, &args);
+		/* The server refused to wait, so the waiting task polls instead. */
+		if (err == -EOPNOTSUPP && opcode == FUSE_SETLKW &&
+		    fm->fc->lock_retry) {
+			opcode = FUSE_SETLK;
+			polling = true;
+		} else if (!polling || err != -EAGAIN) {
+			break;
+		}
+		err = locks_retry_sleep(&delay, HZ);
+		if (err)
+			break;
+	}
 
 	/* locking is restartable */
 	if (err == -EINTR)

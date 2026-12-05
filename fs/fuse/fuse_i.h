@@ -634,6 +634,9 @@ struct fuse_conn {
 	/** @no_flock: Are BSD file locking primitives not implemented by fs? */
 	unsigned no_flock:1;
 
+	/** @lock_retry: Does the fs refuse to wait in FUSE_SETLKW? */
+	unsigned lock_retry:1;
+
 	/** @no_fallocate: Is fallocate not implemented by fs? */
 	unsigned no_fallocate:1;
 

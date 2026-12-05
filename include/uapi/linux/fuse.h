@@ -485,6 +485,9 @@ struct fuse_file_lock {
  *		privilege that mounting virtiofs or fuseblk requires).
  *		Insufficiently privileged servers ignore it.
  * FUSE_PASSTHROUGH_V2: use 64 bit server allocated backing ID
+ * FUSE_EDERA_LOCK_RETRY: kernel polls with FUSE_SETLK when FUSE_SETLKW fails
+ *			  with EOPNOTSUPP, so the server need not wait. The
+ *			  server answers a conflicting FUSE_SETLK with EAGAIN
  */
 #define FUSE_ASYNC_READ		(1 << 0)
 #define FUSE_POSIX_LOCKS	(1 << 1)
@@ -535,6 +538,10 @@ struct fuse_file_lock {
 #define FUSE_HAS_IO_URING_BUFPOOL (1ULL << 43)
 #define FUSE_HAS_SYNCFS		(1ULL << 44)
 #define FUSE_PASSTHROUGH_V2	(1ULL << 45)
+/* Edera extension: the kernel asks again with FUSE_SETLK when FUSE_SETLKW
+ * fails with EOPNOTSUPP, so a server can refuse to wait for a lock.
+ */
+#define FUSE_EDERA_LOCK_RETRY	(1ULL << 62)
 
 /*
  * CUSE INIT request/reply flags

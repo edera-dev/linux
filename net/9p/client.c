@@ -910,6 +910,7 @@ struct p9_client *p9_client_create(struct fs_context *fc)
 	clnt->trans_mod = NULL;
 	clnt->trans = NULL;
 	clnt->fcall_cache = NULL;
+	clnt->lock_kinds = false;
 
 	client_id = utsname()->nodename;
 	memcpy(clnt->name, client_id, strlen(client_id) + 1);
