@@ -205,7 +205,7 @@ struct p9_rdma_opts {
  * @dfltuid: default numeric userid to mount hierarchy as
  * @dfltgid: default numeric groupid to mount hierarchy as
  * @uid: if %V9FS_ACCESS_SINGLE, the numeric uid which mounted the hierarchy
- * @session_lock_timeout: retry interval for blocking locks
+ * @session_lock_timeout: maximum retry interval for blocking locks
  * @ndentry_timeout_ms: Negative dentry lookup cache retention time in ms
  *
  * This strucure holds options which are parsed and will be transferred
