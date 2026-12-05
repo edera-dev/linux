@@ -2600,6 +2600,7 @@ static int fcntl_setlk_recover(struct file *filp, unsigned int fd,
 			       struct file_lock *file_lock, int error)
 {
 	struct files_struct *files = current->files;
+	struct file_lock_context *ctx;
 	struct file *f;
 
 	if (file_lock->c.flc_type == F_UNLCK ||
@@ -2618,12 +2619,11 @@ static int fcntl_setlk_recover(struct file *filp, unsigned int fd,
 	if (f == filp)
 		return error;
 
+	ctx = locks_inode_context(file_inode(filp));
 	if (error) {
-		struct file_lock_context *ctx;
 		struct file_lock *fl;
 		bool found = false;
 
-		ctx = locks_inode_context(file_inode(filp));
 		if (!ctx || iterate_fd(files, 0, is_same_file, filp))
 			return error;
 		spin_lock(&ctx->flc_lock);
@@ -2635,7 +2635,17 @@ static int fcntl_setlk_recover(struct file *filp, unsigned int fd,
 		if (!found)
 			return error;
 	}
-	locks_remove_posix(filp, files);
+	if (ctx && !list_empty(&ctx->flc_posix)) {
+		locks_remove_posix(filp, files);
+	} else {
+		/*
+		 * Only the server has the lock, so unlock no more than its
+		 * range, because a lock elsewhere is newer than the close.
+		 */
+		file_lock->c.flc_type = F_UNLCK;
+		file_lock->c.flc_flags &= ~FL_SLEEP;
+		vfs_lock_file(filp, F_SETLK, file_lock, NULL);
+	}
 	return -EBADF;
 }
 
