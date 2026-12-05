@@ -286,6 +286,7 @@ static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 	struct v9fs_held_lock *held = NULL;
 	int nheld = 0, cap = 0;
 	bool lower, conflict, blocked;
+	unsigned char old = F_UNLCK;
 	/*
 	 * Taking the lock widens @fl when it merges with an adjacent one, so
 	 * the server request and any undo use the range asked for.
@@ -295,7 +296,8 @@ static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 	fid = filp->private_data;
 	BUG_ON(fid == NULL);
 
-	BUG_ON((fl->c.flc_flags & FL_POSIX) != FL_POSIX);
+	if (WARN_ON_ONCE(!(fl->c.flc_flags & (FL_POSIX | FL_FLOCK))))
+		return -ENOLCK;
 
 	/* convert posix lock to p9 tlock args */
 	memset(&flock, 0, sizeof(flock));
@@ -306,6 +308,14 @@ static int v9fs_file_do_lock(struct file *filp, int cmd, struct file_lock *fl)
 	flock.client_id = fid->clnt->name;
 	if (IS_SETLKW(cmd))
 		flock.flags = P9_LOCK_FLAGS_BLOCK;
+	/*
+	 * A flock or OFD lock, including the unlock when its file closes, is
+	 * owned by the open file rather than by the process.
+	 */
+	if (fl->c.flc_flags & FL_FLOCK)
+		flock.flags |= P9_LOCK_FLAGS_KIND(P9_LOCK_KIND_FLOCK);
+	else if (fl->c.flc_owner == filp && fid->clnt->lock_kinds)
+		flock.flags |= P9_LOCK_FLAGS_KIND(P9_LOCK_KIND_OFD);
 
 	v9ses = v9fs_inode2v9ses(file_inode(filp));
 
@@ -320,7 +330,7 @@ again:
 	}
 	if (fl->c.flc_type == F_UNLCK) {
 		res = locks_lock_file_wait(filp, fl);
-	} else {
+	} else if (fl->c.flc_flags & FL_POSIX) {
 		/*
 		 * Raise the owner's locks here before the server answers, and
 		 * lower them only after a grant, so a failed request lowers
@@ -381,6 +391,35 @@ again:
 			fl->fl_start = start;
 			fl->fl_end = end;
 		}
+	} else {
+		struct file_lock_context *ctx;
+		struct file_lock *cur;
+
+		old = F_UNLCK;
+		ctx = locks_inode_context(file_inode(filp));
+		if (ctx) {
+			spin_lock(&ctx->flc_lock);
+			for_each_file_lock(cur, &ctx->flc_flock) {
+				if (cur->c.flc_file == filp)
+					old = cur->c.flc_type;
+			}
+			spin_unlock(&ctx->flc_lock);
+		}
+		/*
+		 * flock(2) raises the lock here before the server answers, but
+		 * a downgrade, which cannot conflict, waits for the grant.
+		 */
+		lower = old == F_WRLCK && fl->c.flc_type == F_RDLCK;
+		if (!lower) {
+			res = v9fs_lock_nowait(filp, fl);
+			/*
+			 * The conversion dropped the old lock here, as flock(2)
+			 * does, so drop it on the server too, where it would
+			 * block others that this kernel no longer does.
+			 */
+			if (res == -EAGAIN && old != F_UNLCK)
+				v9fs_unlock_server(fid, &flock);
+		}
 	}
 	if (res < 0) {
 		conflict = res == -EAGAIN;
@@ -422,14 +461,26 @@ again:
 					    F_UNLCK);
 			v9fs_unlock_server(fid, &flock);
 		}
-	} else if (res < 0 && fl->c.flc_type != F_UNLCK) {
+	} else if (res < 0 && fl->c.flc_type != F_UNLCK &&
+		   !(res == -ERESTARTSYS && fid->clnt->lock_kinds)) {
 		/*
 		 * incase server returned error for lock request, revert
 		 * it locally. Even if this fails we want to return the remote
-		 * error.
+		 * error. But a killed task that gave up on this Tlock keeps
+		 * the lock here, because the server may still grant it, and
+		 * the close then unlocks it on the server after that Tlock.
 		 */
-		v9fs_set_held_locks(filp, fl, start, end, held, nheld,
-				    F_UNLCK);
+		if (fl->c.flc_flags & FL_POSIX) {
+			v9fs_set_held_locks(filp, fl, start, end, held, nheld,
+					    F_UNLCK);
+		} else if (blocked || !lower) {
+			/*
+			 * A server drops the old flock when it refuses a
+			 * conversion, and keeps it after an error.
+			 */
+			v9fs_set_held_locks(filp, fl, start, end, NULL, 0,
+					    blocked ? F_UNLCK : old);
+		}
 	}
 
 done:
@@ -489,6 +540,12 @@ static int v9fs_file_getlock(struct file *filp, struct file_lock *fl)
 	/* convert posix lock to p9 tgetlock args */
 	memset(&glock, 0, sizeof(glock));
 	glock.type  = P9_LOCK_TYPE_UNLCK;
+	/*
+	 * A server that keeps the kinds of lock apart tests the type asked
+	 * for, so a read lock is not reported as conflicting with another.
+	 */
+	if (fid->clnt->lock_kinds)
+		glock.type = v9fs_lock_type(type);
 	glock.start = fl->fl_start;
 	glock.length = v9fs_lock_length(fl->fl_start, fl->fl_end);
 	glock.proc_id = fl->c.flc_pid;
@@ -565,6 +622,7 @@ static int v9fs_file_flock_dotl(struct file *filp, int cmd,
 	struct file_lock *fl)
 {
 	struct inode *inode = file_inode(filp);
+	struct p9_fid *fid = filp->private_data;
 	int ret = -ENOLCK;
 
 	p9_debug(P9_DEBUG_VFS, "filp: %p cmd:%d lock: %p name: %pD\n",
@@ -577,9 +635,11 @@ static int v9fs_file_flock_dotl(struct file *filp, int cmd,
 		filemap_write_and_wait(inode->i_mapping);
 		invalidate_mapping_pages(&inode->i_data, 0, -1);
 	}
-	/* Convert flock to posix lock */
-	fl->c.flc_flags |= FL_POSIX;
-	fl->c.flc_flags ^= FL_FLOCK;
+	/* Convert flock to posix lock, unless the server keeps them apart */
+	if (!fid->clnt->lock_kinds) {
+		fl->c.flc_flags |= FL_POSIX;
+		fl->c.flc_flags ^= FL_FLOCK;
+	}
 
 	if (IS_SETLK(cmd) | IS_SETLKW(cmd))
 		ret = v9fs_file_do_lock(filp, cmd, fl);
