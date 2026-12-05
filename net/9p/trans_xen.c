@@ -119,6 +119,21 @@ static int p9_xen_cancel(struct p9_client *client, struct p9_req_t *req)
 	return 1;
 }
 
+static struct xen_9pfs_front_priv *p9_xen_priv(struct p9_client *client)
+{
+	struct xen_9pfs_front_priv *priv;
+
+	read_lock(&xen_9pfs_lock);
+	list_for_each_entry(priv, &xen_9pfs_devs, list) {
+		if (priv->client == client) {
+			read_unlock(&xen_9pfs_lock);
+			return priv;
+		}
+	}
+	read_unlock(&xen_9pfs_lock);
+	return NULL;
+}
+
 /* Value of the "tag=" mount option in @args, copied into @buf, or NULL when
  * absent. Matched only at an option boundary. The device is selected by tag,
  * so several mounts of one frontend can carry distinct source strings.
@@ -225,13 +240,8 @@ static int p9_xen_request(struct p9_client *client, struct p9_req_t *p9_req)
 	int num;
 
 lookup:
-	read_lock(&xen_9pfs_lock);
-	list_for_each_entry(priv, &xen_9pfs_devs, list) {
-		if (priv->client == client)
-			break;
-	}
-	read_unlock(&xen_9pfs_lock);
-	if (list_entry_is_head(priv, &xen_9pfs_devs, list))
+	priv = p9_xen_priv(client);
+	if (!priv)
 		return -EINVAL;
 
 	down_read(&priv->rings_sem);
@@ -380,6 +390,28 @@ recv_error:
 	}
 }
 
+/*
+ * A server answers a flushed request that it has started before the Rflush,
+ * but the two answers can come on different rings, so read the flushed
+ * request's ring before the client gives the request up.
+ */
+static int p9_xen_cancelled(struct p9_client *client, struct p9_req_t *req)
+{
+	struct xen_9pfs_front_priv *priv = p9_xen_priv(client);
+	struct xen_9pfs_dataring *ring;
+
+	if (!priv)
+		return 0;
+	down_read(&priv->rings_sem);
+	if (READ_ONCE(priv->connected)) {
+		ring = &priv->rings[req->tc.tag % XEN_9PFS_NUM_RINGS];
+		schedule_work(&ring->work);
+		flush_work(&ring->work);
+	}
+	up_read(&priv->rings_sem);
+	return 0;
+}
+
 static irqreturn_t xen_9pfs_front_event_handler(int irq, void *r)
 {
 	struct xen_9pfs_dataring *ring = r;
@@ -405,6 +437,7 @@ static struct p9_trans_module p9_xen_trans = {
 	.close = p9_xen_close,
 	.request = p9_xen_request,
 	.cancel = p9_xen_cancel,
+	.cancelled = p9_xen_cancelled,
 	.owner = THIS_MODULE,
 };
 
