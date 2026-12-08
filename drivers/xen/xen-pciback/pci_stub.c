@@ -453,7 +453,8 @@ static int pcistub_init_device(struct pcistub_device *psdev)
 	}
 
 #ifdef CONFIG_XEN_ACPI
-	if (xen_initial_domain() && xen_pvh_domain()) {
+	/* A device with no INTx pin, such as an SR-IOV VF, has no GSI to set up. */
+	if (xen_initial_domain() && xen_pvh_domain() && dev->pin) {
 		err = xen_acpi_get_gsi_info(dev, &gsi, &trigger, &polarity);
 		if (err) {
 			dev_err(&dev->dev, "Fail to get gsi info!\n");
