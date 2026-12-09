@@ -138,12 +138,34 @@ void xen_pcibk_reset_device(struct pci_dev *dev)
 }
 
 #ifdef CONFIG_PCI_MSI
+/*
+ * In a PVH domain, MSI and INTx IRQs are native IRQs, not Xen pirqs, so there is
+ * no pirq to give the guest, and xen_pirq_from_irq() would BUG on them.
+ */
+static bool xen_pcibk_maps_guest_pirqs(void)
+{
+	return xen_pv_domain();
+}
+
+static int xen_pcibk_refuse_msi(struct xen_pcibk_device *pdev,
+				struct pci_dev *dev, struct xen_pci_op *op)
+{
+	dev_warn_ratelimited(&dev->dev,
+			     "MSI for guest %u is not supported from a PVH domain\n",
+			     pdev->xdev->otherend_id);
+	op->value = 0;
+	return XEN_PCI_ERR_not_implemented;
+}
+
 static
 int xen_pcibk_enable_msi(struct xen_pcibk_device *pdev,
 			 struct pci_dev *dev, struct xen_pci_op *op)
 {
 	struct xen_pcibk_dev_data *dev_data;
 	int status;
+
+	if (!xen_pcibk_maps_guest_pirqs())
+		return xen_pcibk_refuse_msi(pdev, dev, op);
 
 	if (dev->msi_enabled)
 		status = -EALREADY;
@@ -177,6 +199,9 @@ static
 int xen_pcibk_disable_msi(struct xen_pcibk_device *pdev,
 			  struct pci_dev *dev, struct xen_pci_op *op)
 {
+	if (!xen_pcibk_maps_guest_pirqs())
+		return xen_pcibk_refuse_msi(pdev, dev, op);
+
 	if (dev->msi_enabled) {
 		struct xen_pcibk_dev_data *dev_data;
 
@@ -201,6 +226,9 @@ int xen_pcibk_enable_msix(struct xen_pcibk_device *pdev,
 	int i, result;
 	struct msix_entry *entries;
 	u16 cmd;
+
+	if (!xen_pcibk_maps_guest_pirqs())
+		return xen_pcibk_refuse_msi(pdev, dev, op);
 
 	dev_dbg(&dev->dev, "enable MSI-X\n");
 
@@ -256,6 +284,9 @@ static
 int xen_pcibk_disable_msix(struct xen_pcibk_device *pdev,
 			   struct pci_dev *dev, struct xen_pci_op *op)
 {
+	if (!xen_pcibk_maps_guest_pirqs())
+		return xen_pcibk_refuse_msi(pdev, dev, op);
+
 	if (dev->msix_enabled) {
 		struct xen_pcibk_dev_data *dev_data;
 
