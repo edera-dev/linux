@@ -1,22 +1,21 @@
-name: Trigger edera/6.18-lts backport
+name: Trigger LTS backport
 
-# Starts edera/6.18-lts's backport of a pull request that just merged into
-# edera/mainline, and does nothing else.
+# Starts the LTS branch's (vars.LTS_BRANCH) backport of a pull request that
+# just merged into the default branch, and does nothing else.
 #
-# edera/6.18-lts drives its own backports with its own copy of
-# kernel-nightly.yml (backport_pr=<N> runs lts-backport.yml there). Pull
-# requests labelled no-backport, and the nightly's own rebase pull requests,
-# are not dispatched; edera/6.18-lts decides everything else, including
-# whether there is anything to backport at all.
+# The LTS branch drives its own backports with its own copy of
+# kernel-nightly.yml (backport_pr=<N> runs lts-backport.yml there). The
+# nightly's own rebase pull requests are not dispatched; the LTS branch
+# decides everything else, including whether there is anything to backport
+# at all, and whether a no-backport label gives its reason.
 #
-# pull_request_target runs this file as it is on edera/mainline, with a token
+# pull_request_target runs this file as it is on the default branch, with a token
 # that can dispatch even for a pull request from a fork. Nothing here checks
 # out or runs the pull request's code.
 
 on:
   pull_request_target:
     types: [closed]
-    branches: [edera/mainline]
 
 permissions: {}
 
@@ -24,8 +23,8 @@ jobs:
   dispatch:
     if: >-
       github.event.pull_request.merged
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
       && !startsWith(github.event.pull_request.head.ref, 'rebase/')
-      && !contains(github.event.pull_request.labels.*.name, 'no-backport')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -39,5 +38,12 @@ jobs:
       - name: Dispatch
         env:
           GH_TOKEN: ${{ github.token }}
+          LTS_BRANCH: ${{ vars.LTS_BRANCH }}
           PR: ${{ github.event.pull_request.number }}
-        run: gh workflow run kernel-nightly.yml --repo "$GITHUB_REPOSITORY" --ref edera/6.18-lts -f backport_pr="$PR"
+        run: |
+          set -euo pipefail
+          if [ -z "${LTS_BRANCH// /}" ]; then
+            echo "::error::The repository variable LTS_BRANCH (the LTS branch, like edera/X.Y-lts) is not set."
+            exit 1
+          fi
+          gh workflow run kernel-nightly.yml --repo "$GITHUB_REPOSITORY" --ref "$LTS_BRANCH" -f backport_pr="$PR"

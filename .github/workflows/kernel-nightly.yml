@@ -6,8 +6,8 @@ name: Nightly kernel maintenance
 # Claude does the rebase. Independent checks decide whether the result is
 # pushed or proposed as a pull request; see upstream-rebase.yml.
 #
-# GitHub runs scheduled workflows only from the default branch, which is
-# edera/6.18-lts. Until this file is there too, the schedule does not fire.
+# GitHub runs scheduled workflows only from the default branch, which this
+# branch is, so the schedule below fires from here.
 #
 # Repository configuration this needs:
 #   vars.REBASE_APP_CLIENT_ID, secrets.REBASE_APP_PRIVATE_KEY
