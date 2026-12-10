@@ -172,7 +172,8 @@ fi
 if bash "$RECONCILE" classify "$S" "$WORK/out" 2>"$WORK/err"; then
 	expect "reconciler finds each stuck backport, and nothing healthy" "$(cut -f1 "$WORK/out/findings" | paste -sd' ' -)" \
 		"approved:104 attention:2 closed:10 conflict:103 failing:104 justified:14 noreason:5 noreason:16 unassigned:113 unowned:101 unreviewed:102 unstarted:7 waiting:3"
-	expect "never-started, justified and never-owned backports are dispatched, by mainline number" "$(paste -sd' ' "$WORK/out/dispatch")" "1 7 14"
+	expect "never-started, justified and never-owned backports are queued for dispatch" \
+		"$(cut -f2 "$WORK/out/dispatch.keys" | sort -n | paste -sd' ' -)" "1 7 14"
 	line=$(awk -F'\t' '$1 == "unreviewed:102" { print $2 }' "$WORK/out/findings")
 	case $line in
 	*"waited 9 days"*"Owner @dave"*"@bob"*) ok "a finding names how long, the owner and the reviewer" ;;
@@ -187,7 +188,8 @@ fi
 if bash "$RECONCILE" render "$WORK/out" https://run.example/1 https://audit.example/2 >"$WORK/issue.md" 2>"$WORK/err"; then
 	section=$(awk '/^## Needs a decision/ { on = 1; next } /^## / { on = 0 } on && /^- /' "$WORK/issue.md")
 	expect "each finding in a shared section is its own bullet" "$(grep -c . <<<"$section")" "6"
-	keys=$(sed -n 's/^<!-- lts-reconcile-keys:\([A-Za-z0-9+\/=]*\) -->$/\1/p' "$WORK/issue.md" | base64 -d | paste -sd' ' -)
+	bash "$RECONCILE" marker "$WORK/recorded" <"$WORK/issue.md" >/dev/null
+	keys=$(paste -sd' ' "$WORK/recorded")
 	expect "the issue records every key, handled ones included" "$keys" "$(cut -f1 "$WORK/out/findings" | sort -u | paste -sd' ' -)"
 	if grep -q 'https://audit.example/2' "$WORK/issue.md"; then ok "the issue links the audit"; else bad "the issue links the audit"; fi
 else
@@ -195,11 +197,11 @@ else
 fi
 
 # plan, against what last night recorded.
-plan() { # plan <before keys, space separated> -> sets $planned to a copy of out
+plan() { # plan <before keys, space separated> [<before epoch>] -> sets $planned to a copy of out
 	planned=$WORK/plan-$RANDOM
 	cp -r "$WORK/out" "$planned"
 	tr ' ' '\n' <<<"$1" | sed '/^$/d' >"$planned/before"
-	bash "$RECONCILE" plan "$planned" "$planned/before" 2>"$WORK/err" || bad "reconciler plan runs" "$(cat "$WORK/err")"
+	bash "$RECONCILE" plan "$planned" "$planned/before" "${2:-0}" 2>"$WORK/err" || bad "reconciler plan runs" "$(cat "$WORK/err")"
 }
 plan ""
 expect "a first night announces everything but what the workflow handles" "$(paste -sd' ' "$planned/new")" \
@@ -209,8 +211,29 @@ expect "a handled finding still there the next night is announced as stuck, once
 	"$(grep -E '^stuck-' "$planned/new" | paste -sd' ' -)" "stuck-unowned:101 stuck-unstarted:7"
 if grep -q "^approved:104" "$planned/new"; then bad "a finding announced last night is not announced again"; else ok "a finding announced last night is not announced again"; fi
 if grep -q "stuck-unstarted:7" "$planned/now"; then ok "the stuck key is recorded"; else bad "the stuck key is recorded"; fi
+expect "a run a day later dispatches the unsettled ones again" "$(paste -sd' ' "$planned/dispatch")" "1 7 14"
+plan "approved:104 attention:2 unstarted:7 unowned:101" "$((NOW - 3 * 3600))"
+expect "a same-day re-run announces nothing as stuck" "$(grep -c '^stuck-' "$planned/new")" "0"
+expect "a same-day re-run dispatches only what the previous run did not" "$(paste -sd' ' "$planned/dispatch")" "14"
 plan "unstarted:7 stuck-unstarted:7 unowned:101"
+expect "a finding announced as stuck waits for a person instead of another dispatch" "$(paste -sd' ' "$planned/dispatch")" "1 14"
 expect "a stuck finding is not announced a second time" "$(grep -c '^stuck-unstarted:7$' "$planned/new")" "0"
+
+marker_of() { # marker_of <issue body> -> "<epoch>|<keys>"
+	local at
+	at=$(printf '%s\n' "$1" | bash "$RECONCILE" marker "$WORK/marker-before")
+	echo "$at|$(paste -sd' ' "$WORK/marker-before")"
+}
+keys64=$(printf 'approved:104\nunstarted:7\n' | base64 | tr -d '\n')
+expect "the marker gives back the keys and the time" "$(marker_of "<!-- lts-reconcile-keys:$keys64 at:1796900000 -->
+body")" "1796900000|approved:104 unstarted:7"
+expect "a marker from before it carried the time reads as long ago" "$(marker_of "<!-- lts-reconcile-keys:$keys64 -->")" "0|approved:104 unstarted:7"
+expect "no marker means no keys" "$(marker_of "just text")" "0|"
+if grep -q "^<!-- lts-reconcile-keys:[A-Za-z0-9+/=]* at:$NOW -->$" "$WORK/issue.md"; then
+	ok "the issue records when it was written"
+else
+	bad "the issue records when it was written" "$(head -n1 "$WORK/issue.md")"
+fi
 
 line=$(awk -F'\t' '$1 == "waiting:3" { print $2 }' "$WORK/out/findings")
 case $line in *"Owner @erin."*) ok "a finding names the owner from the status comment" ;; *) bad "a finding names the owner from the status comment" "$line" ;; esac

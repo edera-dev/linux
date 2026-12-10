@@ -16,8 +16,9 @@
 #   reconcile-backports.sh classify <dir> <out>
 #       Decides from <dir> alone, and writes:
 #         <out>/findings   key TAB markdown line, one per finding, sorted by key
-#         <out>/dispatch   mainline pull requests to start a backport for,
-#                          or to prepare again because it has no owner
+#         <out>/dispatch.keys  finding key TAB mainline pull request, for
+#                          each backport to start or prepare again; plan
+#                          turns it into <out>/dispatch
 #
 # Kinds the workflow handles itself (unstarted, unowned, justified,
 # refreshing) are announced only if they are still there the next night.
@@ -25,8 +26,11 @@
 #   reconcile-backports.sh has-reason
 #       Exits 0 if the text on stdin gives a "No backport: <reason>" line.
 #       The backport workflow uses this, so both apply one rule.
-#   reconcile-backports.sh plan <out> <before>
-#       Decides what is announced tonight (see plan below).
+#   reconcile-backports.sh plan <out> <before> [<before epoch>]
+#       Decides what is dispatched and announced (see plan below).
+#   reconcile-backports.sh marker <before>
+#       Reads the tracking issue's body on stdin, writes the keys its last
+#       run recorded to <before>, and prints when that run happened.
 #   reconcile-backports.sh render <out> <run url> [<audit issue url>]
 #       Prints the tracking issue's body from <out>/findings. Its first line
 #       records every key, for the next night to compare against.
@@ -36,7 +40,8 @@
 #
 # Environment: SOURCE, TARGET and BACKPORT_PREFIX as lts-config.sh prints
 # them; REFRESHING, the mainline pull requests retry-backports.sh just
-# dispatched again (a conflict there is being rebuilt, not stuck); NOW (epoch seconds, default now), STALE_DAYS (default 3), SINCE_DAYS
+# dispatched again (a conflict there is being rebuilt, not stuck); NOW
+# (epoch seconds, default now), STALE_DAYS (default 3), SINCE_DAYS
 # (how far back merged pull requests are checked, default 60).
 
 set -euo pipefail
@@ -185,36 +190,72 @@ classify() {
 	# GitHub shows, and keys never contain them.
 	cp "$out/findings.raw" "$out/findings"
 	rm "$out/findings.raw"
-	# Backports to start, or to prepare again: by mainline pull request.
+	# Backports to start, or to prepare again: the finding's key and the
+	# mainline pull request to dispatch. plan narrows this to <out>/dispatch.
 	{
-		awk -F'\t' '$1 ~ /^(unstarted|justified):[0-9]+$/ { sub(/^[a-z]+:/, "", $1); print $1 }' "$out/findings"
-		awk -F'\t' '$1 ~ /^unowned:[0-9]+$/ { sub(/^[a-z]+:/, "", $1); print $1 }' "$out/findings" | while read -r b; do
-			jq -r --argjson b "$b" --arg p "$PREFIX" '.[] | select(.number == $b) | .headRefName | ltrimstr($p)' "$dir/open.json"
+		awk -F'\t' -v OFS='\t' '$1 ~ /^(unstarted|justified):[0-9]+$/ { n = $1; sub(/^[a-z]+:/, "", n); print $1, n }' "$out/findings"
+		awk -F'\t' '$1 ~ /^unowned:[0-9]+$/ { print $1 }' "$out/findings" | while read -r key; do
+			jq -r --arg key "$key" --argjson b "${key#unowned:}" --arg p "$PREFIX" \
+				'.[] | select(.number == $b) | "\($key)\t\(.headRefName | ltrimstr($p))"' "$dir/open.json"
 		done
-	} | sort -un >"$out/dispatch"
+	} >"$out/dispatch.keys"
 }
 
 HANDLED='^(unstarted|unowned|justified|refreshing):'
 
-# plan <out> <before>: decides what tonight announces, given last night's
-# keys (one per line, from the issue). A finding the workflow handles itself
-# is not announced, but if it was already listed last night, the dispatch
-# did not settle it: it is added once more as stuck-<kind>:<n>, which is
-# announced. Writes <out>/now, every key, for the issue to record, and
-# <out>/new, the keys to announce.
+# Runs of a dispatched backport can take over six hours, so a finding the
+# workflow handles itself is judged again only this long after it was
+# dispatched.
+SETTLE_SECONDS=$((20 * 3600))
+
+# plan <out> <before> [<before epoch>]: decides what this run dispatches and
+# announces, given the keys the previous run recorded (one per line, from
+# the issue) and when it ran. A finding the workflow handles itself is
+# dispatched, not announced. If the previous run listed it and ran at least
+# SETTLE_SECONDS ago, that dispatch did not settle it: it is added once more
+# as stuck-<kind>:<n>, which is announced, and dispatched again. If the
+# previous run was more recent (a re-run the same day), it is left to the
+# dispatch still under way. Writes <out>/now, every key, for the issue to
+# record; <out>/new, the keys to announce; <out>/dispatch, the mainline pull
+# requests to dispatch.
 plan() {
-	local out=$1 before=$2
+	local out=$1 before=$2 before_at=${3:-0} settled=false
 	need_names
+	[ $((NOW - before_at)) -lt "$SETTLE_SECONDS" ] || settled=true
 	sort -u "$before" >"$out/before.sorted"
-	awk -F'\t' -v OFS='\t' -v handled="$HANDLED" '
-		NR == FNR { seen[$0] = 1; next }
-		$1 ~ handled && ($1 in seen) {
-			print "stuck-" $1, $2 " This was already dispatched the night before and has still not settled, so its runs need a look."
-		}' "$out/before.sorted" "$out/findings" >"$out/stuck"
+	: >"$out/stuck"
+	if [ "$settled" = true ]; then
+		awk -F'\t' -v OFS='\t' -v handled="$HANDLED" '
+			NR == FNR { seen[$0] = 1; next }
+			$1 ~ handled && ($1 in seen) {
+				print "stuck-" $1, $2 " This was already dispatched the night before and has still not settled, so its runs need a look."
+			}' "$out/before.sorted" "$out/findings" >"$out/stuck"
+	fi
 	cat "$out/stuck" >>"$out/findings"
 	cut -f1 "$out/findings" | sort -u >"$out/now"
 	comm -13 "$out/before.sorted" "$out/now" | { grep -vE "$HANDLED" || true; } >"$out/new"
+	# Dispatch what the previous run did not, and again once it has had time
+	# to settle, until it has been announced as stuck: then it waits for a
+	# person.
+	awk -F'\t' -v settled="$settled" '
+		NR == FNR { seen[$0] = 1; next }
+		("stuck-" $1) in seen { next }
+		settled == "true" || !($1 in seen) { print $2 }' \
+		"$out/before.sorted" "$out/dispatch.keys" | sort -un >"$out/dispatch"
 	rm -f "$out/before.sorted"
+}
+
+# marker <before>: reads the tracking issue's body on stdin, writes the keys
+# its marker records to <before>, and prints when that run happened (0 when
+# unknown, as for a marker written before it carried the time).
+marker() {
+	local before=$1 line keys at
+	line=$(sed -n 's/.*<!-- lts-reconcile-keys:\([A-Za-z0-9+\/=]*\)\( at:\([0-9]*\)\)\{0,1\} -->.*/\1 \3/p' | head -n1)
+	keys=${line%% *}
+	at=${line#* }
+	[[ $at =~ ^[0-9]+$ ]] || at=0
+	if [ -n "$keys" ]; then base64 -d <<<"$keys" >"$before" 2>/dev/null || : >"$before"; else : >"$before"; fi
+	echo "$at"
 }
 
 render() {
@@ -231,7 +272,7 @@ render() {
 		lines=$(sed '/^$/d' <<<"$lines")
 		[ -z "$lines" ] || printf '## %s\n\n%s\n\n' "$title" "$lines"
 	}
-	echo "<!-- lts-reconcile-keys:$(cut -f1 "$out/findings" | sort -u | base64 | tr -d '\n') -->"
+	echo "<!-- lts-reconcile-keys:$(cut -f1 "$out/findings" | sort -u | base64 | tr -d '\n') at:$NOW -->"
 	echo "Backports of \`$SOURCE\` fixes to \`$TARGET\` that are stuck and need a person. Updated nightly; this issue closes itself when the list is empty. [Run]($run_url)."
 	echo
 	section "Needs a decision" attention noreason approved closed unassigned
@@ -247,7 +288,8 @@ render() {
 
 case ${1:-} in
 has-reason) has_reason ;;
-plan) [ $# -eq 3 ] || { echo "usage: $0 plan <out> <before>" >&2; exit 2; }; plan "$2" "$3" ;;
+marker) [ $# -eq 2 ] || { echo "usage: $0 marker <before>" >&2; exit 2; }; marker "$2" ;;
+plan) [ $# -ge 3 ] && [ $# -le 4 ] || { echo "usage: $0 plan <out> <before> [<before epoch>]" >&2; exit 2; }; plan "$2" "$3" "${4:-0}" ;;
 render) [ $# -ge 3 ] && [ $# -le 4 ] || { echo "usage: $0 render <out> <run url> [<audit url>]" >&2; exit 2; }; render "$2" "$3" "${4:-}" ;;
 fetch) [ $# -eq 2 ] || { echo "usage: $0 fetch <dir>" >&2; exit 2; }; fetch "$2" ;;
 classify) [ $# -eq 3 ] || { echo "usage: $0 classify <dir> <out>" >&2; exit 2; }; classify "$2" "$3" ;;

@@ -91,6 +91,23 @@ jobs:
           bash .github/scripts/reconcile-backports.sh fetch "$RUNNER_TEMP/state"
           bash .github/scripts/reconcile-backports.sh classify "$RUNNER_TEMP/state" "$RUNNER_TEMP/out"
 
+      # The previous run's keys and time live in the issue itself. plan
+      # decides from them what to dispatch and what is new.
+      - name: Plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          R=$GITHUB_REPOSITORY
+          out=$RUNNER_TEMP/out
+          gh issue list --repo "$R" --state open \
+            --search "in:title \"$ISSUE_TITLE\"" --json number,title \
+            -q ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -n1 >"$out/existing"
+          body=
+          [ ! -s "$out/existing" ] || body=$(gh issue view "$(cat "$out/existing")" --repo "$R" --json body -q .body)
+          at=$(bash .github/scripts/reconcile-backports.sh marker "$out/before" <<<"$body")
+          bash .github/scripts/reconcile-backports.sh plan "$out" "$out/before" "$at"
+
       - name: Start missing backports
         env:
           GH_TOKEN: ${{ github.token }}
@@ -148,20 +165,7 @@ jobs:
           out=$RUNNER_TEMP/out
           summary() { cat >> "$GITHUB_STEP_SUMMARY"; }
 
-          existing=$(gh issue list --repo "$R" --state open \
-            --search "in:title \"$ISSUE_TITLE\"" --json number,title \
-            -q ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -n1)
-
-          # Last night's keys live in the issue itself. plan decides what is
-          # new tonight, and escalates what the workflow handles itself but
-          # did not settle since last night.
-          : >"$out/before"
-          if [ -n "$existing" ]; then
-            gh issue view "$existing" --repo "$R" --json body -q .body |
-              sed -n 's/.*<!-- lts-reconcile-keys:\([A-Za-z0-9+\/=]*\) -->.*/\1/p' | head -n1 |
-              base64 -d >"$out/before" 2>/dev/null || : >"$out/before"
-          fi
-          bash .github/scripts/reconcile-backports.sh plan "$out" "$out/before"
+          existing=$(cat "$out/existing")
 
           if [ ! -s "$out/findings" ]; then
             if [ -n "$existing" ]; then
