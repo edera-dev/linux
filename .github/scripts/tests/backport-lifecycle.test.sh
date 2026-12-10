@@ -157,7 +157,10 @@ jq -n '[
 	mpr 14 2026-12-09T00:00:00Z no-backport,backport-needs-attention "**Backport:** needs attention: no reason" true # reason added later
 	mpr 15 2026-12-10T07:00:00Z - - false                                                         # merged 5 hours ago, may still be running
 	mpr 16 2026-12-09T00:00:00Z no-backport,backport-needs-attention "**Backport:** needs attention: no reason" false # reported once, as noreason
-} | jq -s 'map(if .number == 13 then . + {owner_line: true} else . end)' >"$S/merged.json"
+} | jq -s 'map(if .number == 13 then . + {owner_line: true}
+	elif .number == 3 then . + {owner_line: true, owner: "erin"}
+	elif .number == 16 then . + {author: {login: "app/renovate"}}
+	else . end)' >"$S/merged.json"
 
 if REFRESHING="9 3" bash "$RECONCILE" classify "$S" "$WORK/refresh" 2>"$WORK/err"; then
 	expect "a conflict whose rebuild was just dispatched is being handled, not stuck" \
@@ -185,13 +188,34 @@ if bash "$RECONCILE" render "$WORK/out" https://run.example/1 https://audit.exam
 	section=$(awk '/^## Needs a decision/ { on = 1; next } /^## / { on = 0 } on && /^- /' "$WORK/issue.md")
 	expect "each finding in a shared section is its own bullet" "$(grep -c . <<<"$section")" "6"
 	keys=$(sed -n 's/^<!-- lts-reconcile-keys:\([A-Za-z0-9+\/=]*\) -->$/\1/p' "$WORK/issue.md" | base64 -d | paste -sd' ' -)
-	expect "the recorded keys leave out what the workflow handles itself" "$keys" \
-		"approved:104 attention:2 closed:10 conflict:103 failing:104 noreason:16 noreason:5 unassigned:113 unreviewed:102 waiting:3"
-	expect "the keys mode agrees with the issue" "$(bash "$RECONCILE" keys "$WORK/out" | paste -sd' ' -)" "$keys"
+	expect "the issue records every key, handled ones included" "$keys" "$(cut -f1 "$WORK/out/findings" | sort -u | paste -sd' ' -)"
 	if grep -q 'https://audit.example/2' "$WORK/issue.md"; then ok "the issue links the audit"; else bad "the issue links the audit"; fi
 else
 	bad "reconciler render runs" "$(cat "$WORK/err")"
 fi
+
+# plan, against what last night recorded.
+plan() { # plan <before keys, space separated> -> sets $planned to a copy of out
+	planned=$WORK/plan-$RANDOM
+	cp -r "$WORK/out" "$planned"
+	tr ' ' '\n' <<<"$1" | sed '/^$/d' >"$planned/before"
+	bash "$RECONCILE" plan "$planned" "$planned/before" 2>"$WORK/err" || bad "reconciler plan runs" "$(cat "$WORK/err")"
+}
+plan ""
+expect "a first night announces everything but what the workflow handles" "$(paste -sd' ' "$planned/new")" \
+	"approved:104 attention:2 closed:10 conflict:103 failing:104 noreason:16 noreason:5 unassigned:113 unreviewed:102 waiting:3"
+plan "approved:104 attention:2 unstarted:7 unowned:101"
+expect "a handled finding still there the next night is announced as stuck, once" \
+	"$(grep -E '^stuck-' "$planned/new" | paste -sd' ' -)" "stuck-unowned:101 stuck-unstarted:7"
+if grep -q "^approved:104" "$planned/new"; then bad "a finding announced last night is not announced again"; else ok "a finding announced last night is not announced again"; fi
+if grep -q "stuck-unstarted:7" "$planned/now"; then ok "the stuck key is recorded"; else bad "the stuck key is recorded"; fi
+plan "unstarted:7 stuck-unstarted:7 unowned:101"
+expect "a stuck finding is not announced a second time" "$(grep -c '^stuck-unstarted:7$' "$planned/new")" "0"
+
+line=$(awk -F'\t' '$1 == "waiting:3" { print $2 }' "$WORK/out/findings")
+case $line in *"Owner @erin."*) ok "a finding names the owner from the status comment" ;; *) bad "a finding names the owner from the status comment" "$line" ;; esac
+line=$(awk -F'\t' '$1 == "noreason:16" { print $2 }' "$WORK/out/findings")
+case $line in *"Owner unknown."*) ok "a bot author is never named as the owner" ;; *) bad "a bot author is never named as the owner" "$line" ;; esac
 
 jq -n '[]' >"$S/open.json"; jq -n '[]' >"$S/closed.json"; jq -n '[]' >"$S/merged.json"
 if bash "$RECONCILE" classify "$S" "$WORK/empty" 2>"$WORK/err"; then

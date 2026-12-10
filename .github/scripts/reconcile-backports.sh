@@ -20,15 +20,16 @@
 #                          or to prepare again because it has no owner
 #
 # Kinds the workflow handles itself (unstarted, unowned, justified,
-# refreshing) are listed but never announced.
+# refreshing) are announced only if they are still there the next night.
 #
 #   reconcile-backports.sh has-reason
 #       Exits 0 if the text on stdin gives a "No backport: <reason>" line.
 #       The backport workflow uses this, so both apply one rule.
+#   reconcile-backports.sh plan <out> <before>
+#       Decides what is announced tonight (see plan below).
 #   reconcile-backports.sh render <out> <run url> [<audit issue url>]
 #       Prints the tracking issue's body from <out>/findings. Its first line
-#       records the keys of the findings that are announced, for the next
-#       night to compare against.
+#       records every key, for the next night to compare against.
 #
 # A finding's key (kind:number) stays the same from night to night while the
 # problem lasts, which is how the workflow notifies only about new ones.
@@ -81,6 +82,7 @@ fetch() {
 		jq --arg n "$n" --arg m "$MARKER" --argjson reason "$reason" --slurpfile c "$dir/c.json" '. + {($n): {
 				status: ([$c[0][] | select(.body | startswith($m)) | .body | split("\n")[1] // ""][0] // null),
 				owner_line: any($c[0][]; (.body | startswith($m)) and (.body | test("(?m)^Owner: "))),
+				owner: ([$c[0][] | select(.body | startswith($m)) | .body | capture("(?m)^Owner: @(?<o>[A-Za-z0-9-]+)\\.") | .o][0] // null),
 				reason: $reason
 			}}' "$dir/comments.json" >"$dir/c2.json"
 		mv "$dir/c2.json" "$dir/comments.json"
@@ -89,6 +91,7 @@ fetch() {
 	jq --slurpfile c "$dir/comments.json" '[.[] | . + {
 			status: ($c[0][.number | tostring].status // null),
 			owner_line: ($c[0][.number | tostring].owner_line // false),
+			owner: ($c[0][.number | tostring].owner // null),
 			reason: ($c[0][.number | tostring].reason // false)
 		} | del(.body)]' "$dir/merged.raw.json" >"$dir/merged.json"
 	rm -f "$dir/merged.raw.json" "$dir/comments.json"
@@ -107,6 +110,10 @@ classify() {
 		def link($p): "[#\($p.number)](\($p.url))";
 		def labelled($p; $l): any($p.labels[]?; .name == $l);
 		def mainline_of($b): ($b.headRefName | ltrimstr($prefix));
+		# The backport'"'"'s owner as the status comment names it, else the
+		# mainline author when that is a person.
+		def owner_of($m): ($m.owner // ($m.author.login | select(startswith("app/") | not)) // null)
+			| if . == null then "unknown" else "@" + . end;
 		def failing($p): [$p.statusCheckRollup[]?
 			| select((.conclusion // .state // "") as $s
 				| ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"] | index($s))
@@ -141,7 +148,7 @@ classify() {
 				["unreviewed:\($b.number)", "- \(link($b)) has waited \(days($b.createdAt)) days for an approval. Owner \($owner), review requested from \($asked)."]
 			  else empty end),
 			  (if $b.reviewDecision == "APPROVED" and $b.autoMergeRequest == null and $b.mergeable != "CONFLICTING" then
-				["approved:\($b.number)", "- \(link($b)) is approved but not set to merge, because the checker or a build flagged it. Owner \($owner) has to merge it or say why not."]
+				["approved:\($b.number)", "- \(link($b)) is approved but not set to merge. Owner \($owner) has to merge it or say why not."]
 			  else empty end)),
 
 			($merged[] | . as $m
@@ -151,13 +158,13 @@ classify() {
 				# again settles it as skipped and clears the label.
 				["justified:\($m.number)", "- \(link($m)) \($m.title) now gives its reason for `no-backport`, so it is being settled."]
 			  elif labelled($m; "backport-needs-attention") and (labelled($m; "no-backport") | not) then
-				["attention:\($m.number)", "- \(link($m)) \($m.title): the backport needs a decision; see the status comment. Owner @\($m.author.login)."]
+				["attention:\($m.number)", "- \(link($m)) \($m.title): the backport needs a decision; see the status comment. Owner \(owner_of($m))."]
 			  else empty end),
 			  (if labelled($m; "backport-waiting") and age($m.mergedAt) > $stale then
-				["waiting:\($m.number)", "- \(link($m)) \($m.title): merged \(days($m.mergedAt)) days ago and its backport is still waiting for earlier ones. Owner @\($m.author.login)."]
+				["waiting:\($m.number)", "- \(link($m)) \($m.title): merged \(days($m.mergedAt)) days ago and its backport is still waiting for earlier ones. Owner \(owner_of($m))."]
 			  else empty end),
 			  (if labelled($m; "no-backport") and ($m.reason | not) then
-				["noreason:\($m.number)", "- \(link($m)) \($m.title) is labelled `no-backport` with no reason. Add a `No backport: <reason>` line to its description or a comment. Owner @\($m.author.login)."]
+				["noreason:\($m.number)", "- \(link($m)) \($m.title) is labelled `no-backport` with no reason. Add a `No backport: <reason>` line to its description or a comment. Owner \(owner_of($m))."]
 			  else empty end),
 			  # A backport run can take over six hours before it writes its
 			  # status, so only one older than twelve has really not started.
@@ -171,7 +178,7 @@ classify() {
 				and (($m.status // "") | test("not needed|waiting|needs attention") | not)
 				and ([$closed[] | select(mainline_of(.) == ($m.number | tostring)) | select(.mergedAt != null)] | length) == 0
 			    then
-				["closed:\($m.number)", "- \(link($m)) \($m.title): its backport \(link($gone | max_by(.closedAt))) was closed without merging and nothing replaced it. Label it `no-backport` with a reason, or run the backport again. Owner @\($m.author.login)."]
+				["closed:\($m.number)", "- \(link($m)) \($m.title): its backport \(link($gone | max_by(.closedAt))) was closed without merging and nothing replaced it. Label it `no-backport` with a reason, or run the backport again. Owner \(owner_of($m))."]
 			    else empty end))
 		) | @tsv' | sort -t: -k1,1 -k2,2n >"$out/findings.raw"
 	# @tsv escapes tabs and backslashes in the line; neither occurs in titles
@@ -187,9 +194,28 @@ classify() {
 	} | sort -un >"$out/dispatch"
 }
 
-# The keys that are announced: every finding but the ones the workflow
-# handles itself.
-announced_keys() { cut -f1 "$1/findings" | { grep -vE '^(unstarted|unowned|justified|refreshing):' || true; } | sort; }
+HANDLED='^(unstarted|unowned|justified|refreshing):'
+
+# plan <out> <before>: decides what tonight announces, given last night's
+# keys (one per line, from the issue). A finding the workflow handles itself
+# is not announced, but if it was already listed last night, the dispatch
+# did not settle it: it is added once more as stuck-<kind>:<n>, which is
+# announced. Writes <out>/now, every key, for the issue to record, and
+# <out>/new, the keys to announce.
+plan() {
+	local out=$1 before=$2
+	need_names
+	sort -u "$before" >"$out/before.sorted"
+	awk -F'\t' -v OFS='\t' -v handled="$HANDLED" '
+		NR == FNR { seen[$0] = 1; next }
+		$1 ~ handled && ($1 in seen) {
+			print "stuck-" $1, $2 " This was already dispatched the night before and has still not settled, so its runs need a look."
+		}' "$out/before.sorted" "$out/findings" >"$out/stuck"
+	cat "$out/stuck" >>"$out/findings"
+	cut -f1 "$out/findings" | sort -u >"$out/now"
+	comm -13 "$out/before.sorted" "$out/now" | { grep -vE "$HANDLED" || true; } >"$out/new"
+	rm -f "$out/before.sorted"
+}
 
 render() {
 	local out=$1 run_url=$2 audit=${3:-}
@@ -205,13 +231,14 @@ render() {
 		lines=$(sed '/^$/d' <<<"$lines")
 		[ -z "$lines" ] || printf '## %s\n\n%s\n\n' "$title" "$lines"
 	}
-	echo "<!-- lts-reconcile-keys:$(announced_keys "$out" | base64 | tr -d '\n') -->"
+	echo "<!-- lts-reconcile-keys:$(cut -f1 "$out/findings" | sort -u | base64 | tr -d '\n') -->"
 	echo "Backports of \`$SOURCE\` fixes to \`$TARGET\` that are stuck and need a person. Updated nightly; this issue closes itself when the list is empty. [Run]($run_url)."
 	echo
 	section "Needs a decision" attention noreason approved closed unassigned
 	section "Waiting for review" unreviewed
 	section "Failing or conflicting" failing conflict
 	section "Waiting for earlier backports" waiting
+	section "Dispatched again without settling" stuck-unstarted stuck-unowned stuck-justified stuck-refreshing
 	section "Being handled (dispatched tonight)" unstarted unowned justified refreshing
 	if [ -n "$audit" ]; then
 		echo "Commits that \`$TARGET\` lacks altogether are listed by the weekly audit: $audit."
@@ -220,9 +247,9 @@ render() {
 
 case ${1:-} in
 has-reason) has_reason ;;
-keys) [ $# -eq 2 ] || { echo "usage: $0 keys <out>" >&2; exit 2; }; announced_keys "$2" ;;
+plan) [ $# -eq 3 ] || { echo "usage: $0 plan <out> <before>" >&2; exit 2; }; plan "$2" "$3" ;;
 render) [ $# -ge 3 ] && [ $# -le 4 ] || { echo "usage: $0 render <out> <run url> [<audit url>]" >&2; exit 2; }; render "$2" "$3" "${4:-}" ;;
 fetch) [ $# -eq 2 ] || { echo "usage: $0 fetch <dir>" >&2; exit 2; }; fetch "$2" ;;
 classify) [ $# -eq 3 ] || { echo "usage: $0 classify <dir> <out>" >&2; exit 2; }; classify "$2" "$3" ;;
-*) echo "usage: $0 fetch <dir> | classify <dir> <out> | render <out> <run url> [<audit url>] | keys <out>" >&2; exit 2 ;;
+*) echo "usage: $0 fetch <dir> | classify <dir> <out> | plan <out> <before> | render <out> <run url> [<audit url>] | has-reason" >&2; exit 2 ;;
 esac

@@ -852,9 +852,13 @@ jobs:
           # may bypass the branch rules, and auto-merge by a bypassing actor
           # would land the backport without a review. Anything flagged waits
           # for a person, and a refresh that turns flagged loses auto-merge.
+          automerge=off
           if [ "${#flags[@]}" -eq 0 ]; then
-            gh pr merge "$n" --repo "$R" --auto --rebase ||
+            if gh pr merge "$n" --repo "$R" --auto --rebase; then
+              automerge=on
+            else
               echo "::warning::Could not enable auto-merge on #$n; is auto-merge allowed in the repository settings?"
+            fi
           fi
 
           linear hold "$url"
@@ -866,8 +870,10 @@ jobs:
               for f in "${flags[@]}"; do echo "- $f"; done
               echo
               echo "It needs a person to decide; auto-merge is off."
-            else
+            elif [ "$automerge" = on ]; then
               echo "Checks and builds passed. It merges on its own once a code owner approves it."
+            else
+              echo "Checks and builds passed. Auto-merge could not be turned on, so merge it once a code owner approves it."
             fi
           } >"$RUNNER_TEMP/c.md"
           status_comment "$RUNNER_TEMP/c.md"

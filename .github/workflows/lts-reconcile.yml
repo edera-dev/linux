@@ -152,16 +152,16 @@ jobs:
             --search "in:title \"$ISSUE_TITLE\"" --json number,title \
             -q ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -n1)
 
-          # Last night's keys live in the issue itself.
-          # Kinds this workflow fixes itself are listed but never announced.
-          bash .github/scripts/reconcile-backports.sh keys "$out" >"$out/now"
+          # Last night's keys live in the issue itself. plan decides what is
+          # new tonight, and escalates what the workflow handles itself but
+          # did not settle since last night.
           : >"$out/before"
           if [ -n "$existing" ]; then
             gh issue view "$existing" --repo "$R" --json body -q .body |
               sed -n 's/.*<!-- lts-reconcile-keys:\([A-Za-z0-9+\/=]*\) -->.*/\1/p' | head -n1 |
               base64 -d >"$out/before" 2>/dev/null || : >"$out/before"
           fi
-          comm -13 "$out/before" "$out/now" >"$out/new"
+          bash .github/scripts/reconcile-backports.sh plan "$out" "$out/before"
 
           if [ ! -s "$out/findings" ]; then
             if [ -n "$existing" ]; then
