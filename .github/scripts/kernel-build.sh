@@ -17,11 +17,15 @@
 # what Claude checks and what the workflow checks cannot drift apart.
 #
 # Usage:
-#   kernel-build.sh <x86_64|arm64> <objdir> [jobs]
+#   kernel-build.sh [--config-only] <x86_64|arm64> <objdir> [jobs]
 #
 # Run from the top of a kernel tree. <objdir> is created if missing and may be
 # reused between runs. For arm64 it uses CROSS_COMPILE (default
 # aarch64-linux-gnu-) unless LLVM is set, in which case it builds with clang.
+#
+# --config-only stops once the options are checked, without compiling. That is
+# far quicker and still catches a Kconfig dependency the series no longer
+# satisfies, but not a compile or link error.
 #
 # Exit status: make's on a build failure; 3 if an option it asked for did not
 # survive olddefconfig (a Kconfig dependency the series no longer satisfies);
@@ -29,8 +33,13 @@
 
 set -euo pipefail
 
+config_only=false
+if [ "${1:-}" = --config-only ]; then
+	config_only=true
+	shift
+fi
 if [ $# -lt 2 ] || [ $# -gt 3 ]; then
-	echo "usage: $0 <x86_64|arm64> <objdir> [jobs]" >&2
+	echo "usage: $0 [--config-only] <x86_64|arm64> <objdir> [jobs]" >&2
 	exit 2
 fi
 arch=$1
@@ -109,6 +118,11 @@ done
 if [ "${#lost[@]}" -ne 0 ]; then
 	echo "kernel-build: not enabled after olddefconfig ($arch): ${lost[*]}" >&2
 	exit 3
+fi
+
+if $config_only; then
+	echo "kernel-build: $arch options enabled in $objdir"
+	exit 0
 fi
 
 mk -j"$jobs" vmlinux
