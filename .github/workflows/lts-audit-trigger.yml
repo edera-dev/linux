@@ -1,6 +1,6 @@
-name: Trigger edera/6.18-lts audit
+name: Trigger LTS audit
 
-# Starts edera/6.18-lts's weekly audit for Edera commits from edera/mainline
+# Starts the LTS branch's (vars.LTS_BRANCH) weekly audit for Edera commits from edera/mainline
 # that it lacks, and does nothing else. The audit runs there, with its own
 # copy of kernel-nightly.yml (audit=true runs lts-audit.yml), and keeps an
 # issue open while anything is missing.
@@ -30,4 +30,11 @@ jobs:
       - name: Dispatch
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run kernel-nightly.yml --repo "$GITHUB_REPOSITORY" --ref edera/6.18-lts -f audit=true
+          LTS_BRANCH: ${{ vars.LTS_BRANCH }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LTS_BRANCH// /}" ]; then
+            echo "::error::The repository variable LTS_BRANCH (the LTS branch, like edera/X.Y-lts) is not set."
+            exit 1
+          fi
+          gh workflow run kernel-nightly.yml --repo "$GITHUB_REPOSITORY" --ref "$LTS_BRANCH" -f audit=true

@@ -1,27 +1,28 @@
-name: Landed edera/6.18-lts backport
+name: Landed LTS backport
 
-# Runs when a backport/edera-6.18-lts/pr-<N> pull request merges into
-# edera/6.18-lts:
+# Runs when a backport/edera-X.Y-lts/pr-<N> pull request merges into the LTS
+# branch, the repository variable LTS_BRANCH:
 #
 #   - deletes its branch, as long as it still points at the commit that
 #     merged. The repository keeps delete_branch_on_merge off so feature
 #     branches survive, and these branches are the automation's own:
-#     lts-backport.yml on edera/6.18-lts makes a new one if a backport is
+#     lts-backport.yml on the LTS branch makes a new one if a backport is
 #     ever proposed again;
 #   - dispatches every mainline pull request labelled backport-waiting
 #     again, since what it was waiting for may just have landed
-#     (retry-backports.sh, as edera/6.18-lts has it). The nightly retries
-#     them too; this just saves the wait.
+#     (retry-backports.sh, as the LTS branch has it). The nightly retries
+#     them too; this just saves the wait;
+#   - completes the fix's Linear issue, which linear-backport.sh held open
+#     while the backport was pending.
 #
 # pull_request_target always runs this file as it is on the default branch,
 # edera/mainline, whichever branch the pull request targets, which is why it
-# lives here. edera/6.18-lts's copy of this path never runs. Nothing here
+# lives here. The LTS branch's copy of this path never runs. Nothing here
 # checks out or runs the pull request's code.
 
 on:
   pull_request_target:
     types: [closed]
-    branches: [edera/6.18-lts]
 
 permissions: {}
 
@@ -29,8 +30,9 @@ jobs:
   delete:
     if: >-
       github.event.pull_request.merged
+      && github.event.pull_request.base.ref == vars.LTS_BRANCH
       && github.event.pull_request.head.repo.full_name == github.repository
-      && startsWith(github.event.pull_request.head.ref, 'backport/edera-6.18-lts/')
+      && startsWith(github.event.pull_request.head.ref, 'backport/')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -46,8 +48,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LTS_BRANCH: ${{ vars.LTS_BRANCH }}
         run: |
           set -euo pipefail
+          # Only the automation's own branches for the LTS branch.
+          if [[ $HEAD_REF != "backport/${LTS_BRANCH//\//-}/pr-"* ]]; then
+            echo "\`$HEAD_REF\` is not one of the automation's backport branches; left alone." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # Only the commit that merged: a branch that has moved since holds
           # something newer, and is left alone.
           if ! cur=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$HEAD_REF" -q .object.sha 2>/dev/null); then
@@ -64,8 +72,9 @@ jobs:
   retry:
     if: >-
       github.event.pull_request.merged
+      && github.event.pull_request.base.ref == vars.LTS_BRANCH
       && github.event.pull_request.head.repo.full_name == github.repository
-      && startsWith(github.event.pull_request.head.ref, 'backport/edera-6.18-lts/')
+      && startsWith(github.event.pull_request.head.ref, 'backport/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -81,11 +90,33 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: edera/6.18-lts
+          ref: ${{ vars.LTS_BRANCH }}
           persist-credentials: false
           sparse-checkout: .github
+
+      # The LTS names, from vars.LTS_BRANCH (lts-config.sh, as the LTS
+      # branch has it).
+      - name: Resolve the LTS names
+        env:
+          LTS_BRANCH: ${{ vars.LTS_BRANCH }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/scripts/lts-config.sh >> "$GITHUB_ENV"
 
       - name: Retry waiting backports
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/retry-backports.sh
+
+      # The fix is on the LTS branch now, so its Linear issue can close. A
+      # backport merged by auto-merge does not start this workflow (auto-merge
+      # runs with GITHUB_TOKEN); the nightly reconciler closes those.
+      - name: Complete the Linear issue
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BACKPORT_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          n=${HEAD_REF#"$BACKPORT_PREFIX"}
+          [[ $n =~ ^[0-9]+$ ]] || { echo "Not a backport branch: $HEAD_REF"; exit 0; }
+          bash .github/scripts/linear-backport.sh release "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$n" "$BACKPORT_URL"

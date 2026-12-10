@@ -1,8 +1,9 @@
-name: Trigger edera/6.18-lts rebase
+name: Trigger LTS rebase
 
-# Starts edera/6.18-lts's own nightly rebase, and does nothing else.
+# Starts the LTS branch's own nightly rebase, and does nothing else. The
+# branch is the repository variable LTS_BRANCH.
 #
-# edera/6.18-lts drives its own rebase with its own copy of
+# The LTS branch drives its own rebase with its own copy of
 # kernel-nightly.yml, but GitHub runs scheduled workflows only from the
 # default branch, edera/mainline. So this schedule lives here and dispatches
 # that copy: a workflow is identified by its path, and --ref picks the
@@ -32,4 +33,11 @@ jobs:
       - name: Dispatch
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run kernel-nightly.yml --repo "$GITHUB_REPOSITORY" --ref edera/6.18-lts
+          LTS_BRANCH: ${{ vars.LTS_BRANCH }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LTS_BRANCH// /}" ]; then
+            echo "::error::The repository variable LTS_BRANCH (the LTS branch, like edera/X.Y-lts) is not set."
+            exit 1
+          fi
+          gh workflow run kernel-nightly.yml --repo "$GITHUB_REPOSITORY" --ref "$LTS_BRANCH"
