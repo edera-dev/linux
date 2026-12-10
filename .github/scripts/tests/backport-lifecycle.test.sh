@@ -156,6 +156,7 @@ jq -n '[
 	mpr 13 2026-12-09T00:00:00Z - "**Backport:** proposed in z" false                             # its backport is unassigned
 	mpr 14 2026-12-09T00:00:00Z no-backport,backport-needs-attention "**Backport:** needs attention: no reason" true # reason added later
 	mpr 15 2026-12-10T07:00:00Z - - false                                                         # merged 5 hours ago, may still be running
+	mpr 16 2026-12-09T00:00:00Z no-backport,backport-needs-attention "**Backport:** needs attention: no reason" false # reported once, as noreason
 } | jq -s 'map(if .number == 13 then . + {owner_line: true} else . end)' >"$S/merged.json"
 
 if REFRESHING="9 3" bash "$RECONCILE" classify "$S" "$WORK/refresh" 2>"$WORK/err"; then
@@ -167,7 +168,7 @@ fi
 
 if bash "$RECONCILE" classify "$S" "$WORK/out" 2>"$WORK/err"; then
 	expect "reconciler finds each stuck backport, and nothing healthy" "$(cut -f1 "$WORK/out/findings" | paste -sd' ' -)" \
-		"approved:104 attention:2 closed:10 conflict:103 failing:104 justified:14 noreason:5 unassigned:113 unowned:101 unreviewed:102 unstarted:7 waiting:3"
+		"approved:104 attention:2 closed:10 conflict:103 failing:104 justified:14 noreason:5 noreason:16 unassigned:113 unowned:101 unreviewed:102 unstarted:7 waiting:3"
 	expect "never-started, justified and never-owned backports are dispatched, by mainline number" "$(paste -sd' ' "$WORK/out/dispatch")" "1 7 14"
 	line=$(awk -F'\t' '$1 == "unreviewed:102" { print $2 }' "$WORK/out/findings")
 	case $line in
@@ -182,10 +183,10 @@ fi
 
 if bash "$RECONCILE" render "$WORK/out" https://run.example/1 https://audit.example/2 >"$WORK/issue.md" 2>"$WORK/err"; then
 	section=$(awk '/^## Needs a decision/ { on = 1; next } /^## / { on = 0 } on && /^- /' "$WORK/issue.md")
-	expect "each finding in a shared section is its own bullet" "$(grep -c . <<<"$section")" "5"
+	expect "each finding in a shared section is its own bullet" "$(grep -c . <<<"$section")" "6"
 	keys=$(sed -n 's/^<!-- lts-reconcile-keys:\([A-Za-z0-9+\/=]*\) -->$/\1/p' "$WORK/issue.md" | base64 -d | paste -sd' ' -)
 	expect "the recorded keys leave out what the workflow handles itself" "$keys" \
-		"approved:104 attention:2 closed:10 conflict:103 failing:104 noreason:5 unassigned:113 unreviewed:102 waiting:3"
+		"approved:104 attention:2 closed:10 conflict:103 failing:104 noreason:16 noreason:5 unassigned:113 unreviewed:102 waiting:3"
 	expect "the keys mode agrees with the issue" "$(bash "$RECONCILE" keys "$WORK/out" | paste -sd' ' -)" "$keys"
 	if grep -q 'https://audit.example/2' "$WORK/issue.md"; then ok "the issue links the audit"; else bad "the issue links the audit"; fi
 else

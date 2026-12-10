@@ -63,9 +63,9 @@ jobs:
       group: lts-reconcile-issue
       cancel-in-progress: false
     # checks and statuses read let the pull request listing include
-    # statusCheckRollup.
+    # statusCheckRollup; contents write deletes merged backport branches.
     permissions:
-      contents: read
+      contents: write
       actions: write
       checks: read
       issues: write
@@ -117,6 +117,24 @@ jobs:
               n=${head#"$BACKPORT_PREFIX"}
               [[ $n =~ ^[0-9]+$ ]] || continue
               bash .github/scripts/linear-backport.sh release "$SERVER/$GITHUB_REPOSITORY/pull/$n" "$url" || true
+            done
+
+      # A backport landed by auto-merge does not start edera/mainline's
+      # lts-backport-merged.yml either, so its branch is deleted here, by the
+      # same rule: only while it still points at the commit that merged.
+      - name: Delete merged backport branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jq -r '.[] | select(.mergedAt != null) | "\(.headRefName)\t\(.headRefOid)"' "$RUNNER_TEMP/state/closed.json" |
+            while IFS=$'\t' read -r head sha; do
+              [[ $head == "$BACKPORT_PREFIX"* ]] || continue
+              cur=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$head" -q .object.sha 2>/dev/null) || continue
+              if [ "$cur" = "$sha" ]; then
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$head" &&
+                  echo "Deleted \`$head\`." >>"$GITHUB_STEP_SUMMARY"
+              fi
             done
 
       - name: Update the issue and announce new findings
@@ -194,7 +212,9 @@ jobs:
           issue_url="${GITHUB_SERVER_URL}/${R}/issues/${existing}"
           # Slack's mrkdwn links are <url|text>, not Markdown's [text](url).
           text=$(sed -E 's/\[([^]]*)\]\(([^)]*)\)/<\2|\1>/g' "$out/new-lines")
+          # Plain text only: a section block is capped at 3000 characters,
+          # which a first night's backlog passes easily.
           jq -n --arg t "Linux backports that need a person (<$issue_url|full list>):"$'\n'"$text" \
-            '{text: $t, blocks: [{type: "section", text: {type: "mrkdwn", text: $t}}]}' >"$out/slack.json"
+            '{text: $t}' >"$out/slack.json"
           curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' --data @"$out/slack.json" "$SLACK_WEBHOOK" >/dev/null ||
             echo "::warning::Could not post to Slack."

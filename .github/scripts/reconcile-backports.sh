@@ -65,7 +65,7 @@ fetch() {
 		--json number,title,url,headRefName,createdAt,reviewDecision,mergeable,statusCheckRollup,assignees,reviewRequests,autoMergeRequest \
 		-q "[.[] | select(.headRefName | startswith(\"$PREFIX\"))]" >"$dir/open.json"
 	gh pr list --repo "$R" --base "$TARGET" --state closed --limit 300 \
-		--search "closed:>=$since" --json number,url,headRefName,mergedAt,closedAt \
+		--search "closed:>=$since" --json number,url,headRefName,headRefOid,mergedAt,closedAt \
 		-q "[.[] | select(.headRefName | startswith(\"$PREFIX\"))]" >"$dir/closed.json"
 	gh pr list --repo "$R" --base "$SOURCE" --state merged --limit 300 \
 		--search "merged:>=$since" --json number,title,url,author,mergedAt,headRefName,labels,body >"$dir/merged.raw.json"
@@ -150,7 +150,7 @@ classify() {
 				# The reason was added after the fact: running the backport
 				# again settles it as skipped and clears the label.
 				["justified:\($m.number)", "- \(link($m)) \($m.title) now gives its reason for `no-backport`, so it is being settled."]
-			  elif labelled($m; "backport-needs-attention") then
+			  elif labelled($m; "backport-needs-attention") and (labelled($m; "no-backport") | not) then
 				["attention:\($m.number)", "- \(link($m)) \($m.title): the backport needs a decision; see the status comment. Owner @\($m.author.login)."]
 			  else empty end),
 			  (if labelled($m; "backport-waiting") and age($m.mergedAt) > $stale then

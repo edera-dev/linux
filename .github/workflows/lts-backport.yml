@@ -665,11 +665,12 @@ jobs:
           open_backport() {
             gh pr list --repo "$R" --state open --base "$TARGET" --head "$BRANCH" --json number -q '.[0].number // empty'
           }
-          # A backport left open while it needs attention has an owner too.
+          # A backport left open while it needs attention has an owner too,
+          # and must not merge on an approval: auto-merge goes off.
           assign_open_backport() {
             local n
             n=$(open_backport)
-            [ -z "$n" ] || assign "$n"
+            [ -z "$n" ] || { assign "$n"; gh pr merge "$n" --repo "$R" --disable-auto >/dev/null 2>&1 || true; }
           }
           # The fix's Linear issue stays open until the backport lands, or
           # until it is settled that none is needed.

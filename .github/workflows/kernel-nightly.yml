@@ -174,7 +174,7 @@ jobs:
     if: always() && needs.config.result == 'success' && inputs.backport_pr == '' && !inputs.audit
     uses: ./.github/workflows/lts-reconcile.yml
     permissions:
-      contents: read
+      contents: write
       actions: write
       checks: read
       issues: write
