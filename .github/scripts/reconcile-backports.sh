@@ -192,13 +192,15 @@ classify() {
 	rm "$out/findings.raw"
 	# Backports to start, or to prepare again: the finding's key and the
 	# mainline pull request to dispatch. plan narrows this to <out>/dispatch.
+	# One retry-backports.sh already dispatched tonight (REFRESHING) is left
+	# to that run.
 	{
 		awk -F'\t' -v OFS='\t' '$1 ~ /^(unstarted|justified):[0-9]+$/ { n = $1; sub(/^[a-z]+:/, "", n); print $1, n }' "$out/findings"
 		awk -F'\t' '$1 ~ /^unowned:[0-9]+$/ { print $1 }' "$out/findings" | while read -r key; do
 			jq -r --arg key "$key" --argjson b "${key#unowned:}" --arg p "$PREFIX" \
 				'.[] | select(.number == $b) | "\($key)\t\(.headRefName | ltrimstr($p))"' "$dir/open.json"
 		done
-	} >"$out/dispatch.keys"
+	} | awk -F'\t' -v refreshing=" ${REFRESHING:-} " 'index(refreshing, " " $2 " ") == 0' >"$out/dispatch.keys"
 }
 
 HANDLED='^(unstarted|unowned|justified|refreshing):'
@@ -223,14 +225,13 @@ plan() {
 	need_names
 	[ $((NOW - before_at)) -lt "$SETTLE_SECONDS" ] || settled=true
 	sort -u "$before" >"$out/before.sorted"
-	: >"$out/stuck"
-	if [ "$settled" = true ]; then
-		awk -F'\t' -v OFS='\t' -v handled="$HANDLED" '
-			FILENAME == ARGV[1] { seen[$0] = 1; next }
-			$1 ~ handled && ($1 in seen) {
-				print "stuck-" $1, $2 " This was already dispatched the night before and has still not settled, so its runs need a look."
-			}' "$out/before.sorted" "$out/findings" >"$out/stuck"
-	fi
+	# A stuck finding stays stuck while it is listed, whenever this runs, so
+	# a same-day run never drops it and it is never announced twice.
+	awk -F'\t' -v OFS='\t' -v handled="$HANDLED" -v settled="$settled" '
+		FILENAME == ARGV[1] { seen[$0] = 1; next }
+		$1 ~ handled && ((settled == "true" && ($1 in seen)) || (("stuck-" $1) in seen)) {
+			print "stuck-" $1, $2 " This was already dispatched the night before and has still not settled, so its runs need a look."
+		}' "$out/before.sorted" "$out/findings" >"$out/stuck"
 	cat "$out/stuck" >>"$out/findings"
 	cut -f1 "$out/findings" | sort -u >"$out/now"
 	comm -13 "$out/before.sorted" "$out/now" | { grep -vE "$HANDLED" || true; } >"$out/new"

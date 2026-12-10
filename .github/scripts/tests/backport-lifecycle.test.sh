@@ -162,7 +162,9 @@ jq -n '[
 	elif .number == 16 then . + {author: {login: "app/renovate"}}
 	else . end)' >"$S/merged.json"
 
-if REFRESHING="9 3" bash "$RECONCILE" classify "$S" "$WORK/refresh" 2>"$WORK/err"; then
+if REFRESHING="9 1 3" bash "$RECONCILE" classify "$S" "$WORK/refresh" 2>"$WORK/err"; then
+	expect "a backport retry-backports.sh just dispatched is not dispatched again" \
+		"$(cut -f2 "$WORK/refresh/dispatch.keys" | sort -n | paste -sd' ' -)" "7 14"
 	expect "a conflict whose rebuild was just dispatched is being handled, not stuck" \
 		"$(cut -f1 "$WORK/refresh/findings" | grep -E '^(conflict|refreshing):' | paste -sd' ' -)" "refreshing:103"
 else
@@ -218,6 +220,9 @@ expect "a same-day re-run announces nothing as stuck" "$(grep -c '^stuck-' "$pla
 expect "a same-day re-run dispatches only what the previous run did not" "$(paste -sd' ' "$planned/dispatch")" "14"
 plan "unstarted:7 stuck-unstarted:7 unowned:101"
 expect "a finding announced as stuck waits for a person instead of another dispatch" "$(paste -sd' ' "$planned/dispatch")" "1 14"
+plan "unstarted:7 stuck-unstarted:7 unowned:101" "$((NOW - 3 * 3600))"
+if grep -qx "stuck-unstarted:7" "$planned/now"; then ok "a same-day run keeps a stuck key"; else bad "a same-day run keeps a stuck key"; fi
+expect "a same-day run does not announce a stuck key again" "$(grep -c '^stuck-' "$planned/new")" "0"
 expect "a stuck finding is not announced a second time" "$(grep -c '^stuck-unstarted:7$' "$planned/new")" "0"
 
 marker_of() { # marker_of <issue body> -> "<epoch>|<keys>"
