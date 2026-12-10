@@ -158,6 +158,13 @@ jq -n '[
 	mpr 15 2026-12-10T07:00:00Z - - false                                                         # merged 5 hours ago, may still be running
 } | jq -s 'map(if .number == 13 then . + {owner_line: true} else . end)' >"$S/merged.json"
 
+if REFRESHING="9 3" bash "$RECONCILE" classify "$S" "$WORK/refresh" 2>"$WORK/err"; then
+	expect "a conflict whose rebuild was just dispatched is being handled, not stuck" \
+		"$(cut -f1 "$WORK/refresh/findings" | grep -E '^(conflict|refreshing):' | paste -sd' ' -)" "refreshing:103"
+else
+	bad "reconciler classify runs with REFRESHING" "$(cat "$WORK/err")"
+fi
+
 if bash "$RECONCILE" classify "$S" "$WORK/out" 2>"$WORK/err"; then
 	expect "reconciler finds each stuck backport, and nothing healthy" "$(cut -f1 "$WORK/out/findings" | paste -sd' ' -)" \
 		"approved:104 attention:2 closed:10 conflict:103 failing:104 justified:14 noreason:5 unassigned:113 unowned:101 unreviewed:102 unstarted:7 waiting:3"
@@ -191,6 +198,17 @@ if bash "$RECONCILE" classify "$S" "$WORK/empty" 2>"$WORK/err"; then
 else
 	bad "reconciler classify runs on empty state" "$(cat "$WORK/err")"
 fi
+
+reason() { # reason <text with \r and \n escapes> <want: yes|no> <name>
+	local got=no
+	if printf '%b' "$1" | bash "$RECONCILE" has-reason; then got=yes; fi
+	expect "$3" "$got" "$2"
+}
+reason 'Fixes a mainline-only path.\n\nNo backport: the code is not on the LTS kernel.\n' yes "a reason line counts"
+reason 'NO BACKPORT: mainline only\r\n' yes "the reason rule ignores case and a carriage return"
+reason 'No backport:\r\nthe reason on the next line\r\n' no "a reason on the next line does not count, CRLF or not"
+reason 'No backport:   \n' no "an empty reason does not count"
+reason 'We discussed no backport: maybe later\n' no "the phrase in the middle of a line does not count"
 
 # --- linear-backport.sh ------------------------------------------------------
 

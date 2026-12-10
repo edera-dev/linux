@@ -40,6 +40,10 @@ on:
         description: Backport branch prefix; the pull request number follows (lts-config.sh)
         type: string
         required: true
+      refreshing:
+        description: Mainline pull requests whose backports retry-backports.sh just dispatched again, space separated
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -49,6 +53,7 @@ env:
   SOURCE: ${{ inputs.source }}
   TARGET: ${{ inputs.target }}
   BACKPORT_PREFIX: ${{ inputs.backport_prefix }}
+  REFRESHING: ${{ inputs.refreshing }}
 
 jobs:
   reconcile:
@@ -176,7 +181,7 @@ jobs:
 
           grep -F -f "$out/new.pat" "$out/findings" | while IFS=$'\t' read -r key line; do
             n=${key#*:}
-            mention=$(grep -oE '@[A-Za-z0-9-]+' <<<"$line" | sort -u | paste -sd' ' -)
+            mention=$({ grep -oE '@[A-Za-z0-9-]+' <<<"$line" || true; } | sort -u | paste -sd' ' -)
             gh api -X POST "repos/$R/issues/$n/comments" \
               -f body="${mention:+$mention }This backport needs a person: ${line#- }"$'\n\n'"[Backport reconciliation]($RUN_URL)" >/dev/null ||
               echo "::warning::Could not comment on #$n."

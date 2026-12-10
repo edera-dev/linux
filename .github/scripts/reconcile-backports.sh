@@ -19,9 +19,12 @@
 #         <out>/dispatch   mainline pull requests to start a backport for,
 #                          or to prepare again because it has no owner
 #
-# Kinds the workflow handles itself (unstarted, unowned, justified) are
-# listed but never announced.
+# Kinds the workflow handles itself (unstarted, unowned, justified,
+# refreshing) are listed but never announced.
 #
+#   reconcile-backports.sh has-reason
+#       Exits 0 if the text on stdin gives a "No backport: <reason>" line.
+#       The backport workflow uses this, so both apply one rule.
 #   reconcile-backports.sh render <out> <run url> [<audit issue url>]
 #       Prints the tracking issue's body from <out>/findings. Its first line
 #       records the keys of the findings that are announced, for the next
@@ -31,20 +34,31 @@
 # problem lasts, which is how the workflow notifies only about new ones.
 #
 # Environment: SOURCE, TARGET and BACKPORT_PREFIX as lts-config.sh prints
-# them; NOW (epoch seconds, default now), STALE_DAYS (default 3), SINCE_DAYS
+# them; REFRESHING, the mainline pull requests retry-backports.sh just
+# dispatched again (a conflict there is being rebuilt, not stuck); NOW (epoch seconds, default now), STALE_DAYS (default 3), SINCE_DAYS
 # (how far back merged pull requests are checked, default 60).
 
 set -euo pipefail
 
-: "${SOURCE:?}" "${TARGET:?}" "${BACKPORT_PREFIX:?}"
-PREFIX=$BACKPORT_PREFIX
+need_names() { : "${SOURCE:?}" "${TARGET:?}" "${BACKPORT_PREFIX:?}"; PREFIX=$BACKPORT_PREFIX; }
 MARKER='<!-- lts-backport-status -->'
 NOW=${NOW:-$(date -u +%s)}
 STALE_DAYS=${STALE_DAYS:-3}
 SINCE_DAYS=${SINCE_DAYS:-60}
 
+# has_reason: whether the text on stdin gives a reason for no-backport, as a
+# line "No backport: <reason>" in any case. The backport workflow asks this
+# too, so both always agree. A line with nothing after the colon is no
+# reason, carriage return or not.
+has_reason() {
+	local text
+	text=$(tr -d '\r')
+	grep -qiE '^[[:space:]]*no backport:[[:space:]]*[^[:space:]]' <<<"$text"
+}
+
 fetch() {
-	local dir=$1 R=$GITHUB_REPOSITORY since n
+	local dir=$1 R=$GITHUB_REPOSITORY since n body
+	need_names
 	mkdir -p "$dir"
 	since=$(date -u -d "@$((NOW - SINCE_DAYS * 86400))" +%Y-%m-%d)
 	gh pr list --repo "$R" --base "$TARGET" --state open --limit 300 \
@@ -55,32 +69,37 @@ fetch() {
 		-q "[.[] | select(.headRefName | startswith(\"$PREFIX\"))]" >"$dir/closed.json"
 	gh pr list --repo "$R" --base "$SOURCE" --state merged --limit 300 \
 		--search "merged:>=$since" --json number,title,url,author,mergedAt,headRefName,labels,body >"$dir/merged.raw.json"
-	# Each merged pull request's backport status line, and whether anyone
-	# gave a reason for no-backport in a comment.
+	# Each merged pull request's backport status line, whether it names an
+	# owner, and whether the description or a comment gives a reason for
+	# no-backport (has_reason).
 	echo '{}' >"$dir/comments.json"
 	for n in $(jq -r '.[] | select(.headRefName | startswith("rebase/") | not) | .number' "$dir/merged.raw.json"); do
-		gh api --paginate "repos/$R/issues/$n/comments" -q '.[] | {body}' |
-			jq -s --arg m "$MARKER" '{
-				status: ([.[] | select(.body | startswith($m)) | .body | split("\n")[1] // ""][0] // null),
-				owner_line: any(.[]; (.body | startswith($m)) and (.body | test("(?m)^Owner: "))),
-				reason: any(.[]; .body | test("(?im)^[ \\t]*no backport:[ \\t]*[^ \\t\\n]"))
-			}' >"$dir/c.json"
-		jq --arg n "$n" --slurpfile c "$dir/c.json" '. + {($n): $c[0]}' "$dir/comments.json" >"$dir/c2.json"
+		gh api --paginate "repos/$R/issues/$n/comments" -q '.[] | {body}' | jq -s . >"$dir/c.json"
+		body=$(jq -r --argjson n "$n" '.[] | select(.number == $n) | .body // ""' "$dir/merged.raw.json")
+		reason=false
+		if { printf '%s\n' "$body"; jq -r '.[].body' "$dir/c.json"; } | has_reason; then reason=true; fi
+		jq --arg n "$n" --arg m "$MARKER" --argjson reason "$reason" --slurpfile c "$dir/c.json" '. + {($n): {
+				status: ([$c[0][] | select(.body | startswith($m)) | .body | split("\n")[1] // ""][0] // null),
+				owner_line: any($c[0][]; (.body | startswith($m)) and (.body | test("(?m)^Owner: "))),
+				reason: $reason
+			}}' "$dir/comments.json" >"$dir/c2.json"
 		mv "$dir/c2.json" "$dir/comments.json"
 	done
 	rm -f "$dir/c.json"
 	jq --slurpfile c "$dir/comments.json" '[.[] | . + {
 			status: ($c[0][.number | tostring].status // null),
 			owner_line: ($c[0][.number | tostring].owner_line // false),
-			reason: (($c[0][.number | tostring].reason // false) or ((.body // "") | test("(?im)^[ \\t]*no backport:[ \\t]*[^ \\t\\n]")))
+			reason: ($c[0][.number | tostring].reason // false)
 		} | del(.body)]' "$dir/merged.raw.json" >"$dir/merged.json"
 	rm -f "$dir/merged.raw.json" "$dir/comments.json"
 }
 
 classify() {
 	local dir=$1 out=$2
+	need_names
 	mkdir -p "$out"
 	jq -rn --argjson now "$NOW" --argjson stale "$((STALE_DAYS * 86400))" --arg prefix "$PREFIX" --arg target "$TARGET" \
+		--arg refreshing "${REFRESHING:-}" \
 		--slurpfile open "$dir/open.json" --slurpfile closed "$dir/closed.json" --slurpfile merged "$dir/merged.json" '
 		def age($t): ($now - ($t | fromdateiso8601));
 		def days($t): (age($t) / 86400 | floor);
@@ -94,6 +113,7 @@ classify() {
 			| (.context // .name)];
 
 		$open[0] as $open | $closed[0] as $closed | $merged[0] as $merged
+		| ($refreshing | split(" ") | map(select(. != ""))) as $refreshing
 		| ($merged | map({key: (.number | tostring), value: .}) | from_entries) as $by_number
 		| ($open | map(mainline_of(.)) ) as $in_flight
 		| (
@@ -109,7 +129,9 @@ classify() {
 			  else
 				["unassigned:\($b.number)", "- \(link($b)) has no assignee: its owner could not be assigned. Assign whoever should see it through."]
 			  end),
-			  (if $b.mergeable == "CONFLICTING" then
+			  (if $b.mergeable == "CONFLICTING" and ($refreshing | index(mainline_of($b))) then
+				["refreshing:\($b.number)", "- \(link($b)) conflicts with `\($target)` after tonight'"'"'s rebase and is being rebuilt."]
+			  elif $b.mergeable == "CONFLICTING" then
 				["conflict:\($b.number)", "- \(link($b)) conflicts with `\($target)`; the nightly refresh could not rebuild it. Owner \($owner)."]
 			  else empty end),
 			  (failing($b) as $f | if ($f | length) > 0 then
@@ -167,10 +189,11 @@ classify() {
 
 # The keys that are announced: every finding but the ones the workflow
 # handles itself.
-announced_keys() { cut -f1 "$1/findings" | { grep -vE '^(unstarted|unowned|justified):' || true; } | sort; }
+announced_keys() { cut -f1 "$1/findings" | { grep -vE '^(unstarted|unowned|justified|refreshing):' || true; } | sort; }
 
 render() {
 	local out=$1 run_url=$2 audit=${3:-}
+	need_names
 	section() { # section <title> <kind>...
 		local title=$1 kind lines=
 		shift
@@ -189,13 +212,14 @@ render() {
 	section "Waiting for review" unreviewed
 	section "Failing or conflicting" failing conflict
 	section "Waiting for earlier backports" waiting
-	section "Being handled (dispatched tonight)" unstarted unowned justified
+	section "Being handled (dispatched tonight)" unstarted unowned justified refreshing
 	if [ -n "$audit" ]; then
 		echo "Commits that \`$TARGET\` lacks altogether are listed by the weekly audit: $audit."
 	fi
 }
 
 case ${1:-} in
+has-reason) has_reason ;;
 keys) [ $# -eq 2 ] || { echo "usage: $0 keys <out>" >&2; exit 2; }; announced_keys "$2" ;;
 render) [ $# -ge 3 ] && [ $# -le 4 ] || { echo "usage: $0 render <out> <run url> [<audit url>]" >&2; exit 2; }; render "$2" "$3" "${4:-}" ;;
 fetch) [ $# -eq 2 ] || { echo "usage: $0 fetch <dir>" >&2; exit 2; }; fetch "$2" ;;

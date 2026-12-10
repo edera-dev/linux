@@ -14,6 +14,8 @@
 #
 # Usage: retry-backports.sh [--stale]
 #
+# With DISPATCHED_LIST set, also appends each dispatched number to that file.
+#
 # Nothing to retry is the usual case and exits 0.
 
 set -euo pipefail
@@ -33,5 +35,7 @@ R=$GITHUB_REPOSITORY
 	fi
 } | { grep -xE '[0-9]+' || true; } | sort -un | while read -r n; do
 	echo "Dispatching the backport of #$n"
+	# For the reconciler: a conflict on this one is being rebuilt.
+	[ -z "${DISPATCHED_LIST:-}" ] || echo "$n" >>"$DISPATCHED_LIST"
 	gh workflow run kernel-nightly.yml --repo "$R" --ref "$TARGET" -f backport_pr="$n"
 done

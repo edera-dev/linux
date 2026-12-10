@@ -144,12 +144,10 @@ jobs:
             # Opting out is a decision, so it needs a reason someone can read
             # later: a "No backport: <why>" line in the description or a
             # comment. The commits stay out of the backport either way.
-            # The same rule as reconcile-backports.sh: one line, any case.
-            reason_re='^[[:space:]]*no backport:[[:space:]]*[^[:space:]]'
-            # Read every page before matching: grep -q stopping early would
-            # fail gh's write of the next page under pipefail.
+            # The reconciler's own rule (has-reason), so both agree. Every
+            # page is read before matching.
             texts=$(jq -r '.body // ""' <<<"$pr"; gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -q '.[].body')
-            if grep -qiE "$reason_re" <<<"$texts"; then
+            if bash "$tools/scripts/reconcile-backports.sh" has-reason <<<"$texts"; then
               finish skipped "#$PR is labelled \`no-backport\`, so it is not backported to \`$TARGET\`."
             fi
             finish unjustified "#$PR is labelled \`no-backport\` but gives no reason. Add a \`No backport: <reason>\` line to its description or a comment. Until then it is listed as needing attention."

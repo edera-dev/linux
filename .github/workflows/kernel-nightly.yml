@@ -133,6 +133,8 @@ jobs:
   # After the rebase, whatever it did.
   retry:
     needs: [config, lts]
+    outputs:
+      dispatched: ${{ steps.retry.outputs.dispatched }}
     if: always() && needs.config.result == 'success' && inputs.backport_pr == '' && !inputs.audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -153,12 +155,18 @@ jobs:
           sparse-checkout: .github
 
       - name: Retry and refresh backports
+        id: retry
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ needs.config.outputs.source }}
           TARGET: ${{ needs.config.outputs.target }}
           BACKPORT_PREFIX: ${{ needs.config.outputs.backport_prefix }}
-        run: bash .github/scripts/retry-backports.sh --stale
+          DISPATCHED_LIST: ${{ runner.temp }}/dispatched
+        run: |
+          set -euo pipefail
+          : >"$DISPATCHED_LIST"
+          bash .github/scripts/retry-backports.sh --stale
+          echo "dispatched=$(paste -sd' ' "$DISPATCHED_LIST")" >>"$GITHUB_OUTPUT"
 
   # After the retries, whatever they did: everything that now needs a person.
   reconcile:
@@ -176,6 +184,7 @@ jobs:
       source: ${{ needs.config.outputs.source }}
       target: ${{ needs.config.outputs.target }}
       backport_prefix: ${{ needs.config.outputs.backport_prefix }}
+      refreshing: ${{ needs.retry.outputs.dispatched }}
     secrets: inherit
 
   backport:
