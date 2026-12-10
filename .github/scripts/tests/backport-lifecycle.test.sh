@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Tests for what happens to a backport after it is proposed:
 #
+#   - lts-config.sh: every LTS name follows from LTS_BRANCH alone, and a
+#     malformed value stops the run instead of guessing;
 #   - backport-owners.sh: the owner is a person, the reviewer is always a
 #     code owner who can satisfy the branch rules, a mainline approver is
 #     preferred, and nobody is asked twice;
@@ -15,6 +17,7 @@
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+CONFIG="$HERE/../lts-config.sh"
 OWNERS="$HERE/../backport-owners.sh"
 RECONCILE="$HERE/../reconcile-backports.sh"
 LINEAR="$HERE/../linear-backport.sh"
@@ -32,6 +35,27 @@ bad() {
 expect() { # expect <name> <got> <want>
 	if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "got:"$'\n'"$2"$'\n'"want:"$'\n'"$3"; fi
 }
+
+# --- lts-config.sh -----------------------------------------------------------
+
+expect "every name follows from LTS_BRANCH" \
+	"$(LTS_BRANCH=edera/7.4-lts DEFAULT_BRANCH=edera/mainline bash "$CONFIG" | paste -sd'|' -)" \
+	"SOURCE=edera/mainline|TARGET=edera/7.4-lts|TARGET_UPSTREAM_BRANCH=linux-7.4.y|LTS_KEY=7.4-lts|BACKPORT_PREFIX=backport/edera-7.4-lts/pr-|REBASE_PREFIX=rebase/edera-7.4-lts/"
+expect "today's LTS keeps today's branch names" \
+	"$(LTS_BRANCH=' edera/6.18-lts ' DEFAULT_BRANCH=edera/mainline bash "$CONFIG" | grep -E '^(BACKPORT|REBASE)_PREFIX=' | paste -sd'|' -)" \
+	"BACKPORT_PREFIX=backport/edera-6.18-lts/pr-|REBASE_PREFIX=rebase/edera-6.18-lts/"
+for bad_value in "" edera/mainline 6.18-lts edera/6.18-lts/x; do
+	if LTS_BRANCH=$bad_value DEFAULT_BRANCH=edera/mainline bash "$CONFIG" >/dev/null 2>&1; then
+		bad "LTS_BRANCH='$bad_value' is refused"
+	else
+		ok "LTS_BRANCH='$bad_value' is refused"
+	fi
+done
+if LTS_BRANCH=edera/6.18-lts DEFAULT_BRANCH=edera/6.18-lts bash "$CONFIG" >/dev/null 2>&1; then
+	bad "the LTS branch cannot be the default branch"
+else
+	ok "the LTS branch cannot be the default branch"
+fi
 
 # --- backport-owners.sh ------------------------------------------------------
 
@@ -82,13 +106,13 @@ expect "a sole code owner reviews their own backport" \
 # --- reconcile-backports.sh classify ---------------------------------------
 
 NOW=$(date -u -d 2026-12-10T12:00:00Z +%s 2>/dev/null || date -u -j -f %Y-%m-%dT%H:%M:%SZ 2026-12-10T12:00:00Z +%s)
-export NOW STALE_DAYS=3
+export NOW STALE_DAYS=3 SOURCE=edera/mainline TARGET=edera/7.4-lts BACKPORT_PREFIX=backport/edera-7.4-lts/pr-
 S=$WORK/state
 mkdir -p "$S"
 bp() { # bp <n> <created> <review> <mergeable> <failing check or -> <auto-merge on: yes/no>
 	jq -n --argjson n "$1" --arg c "$2" --arg r "$3" --arg m "$4" --arg f "$5" --arg a "$6" '{
 		number: $n, title: "Backport", url: "https://github.com/o/r/pull/\($n)",
-		headRefName: "backport/edera-6.18-lts/pr-\($n - 100)", createdAt: $c,
+		headRefName: "backport/edera-7.4-lts/pr-\($n - 100)", createdAt: $c,
 		reviewDecision: $r, mergeable: $m,
 		statusCheckRollup: (if $f == "-" then [{context: "lts-backport/build", state: "SUCCESS"}]
 			else [{context: $f, state: "FAILURE"}] end),
@@ -110,10 +134,10 @@ mpr() { # mpr <n> <merged> <labels csv or -> <status line or -> <reason: true/fa
 	bp 105 2026-12-01T00:00:00Z APPROVED MERGEABLE - yes         # approved, merging: nothing
 } | jq -s . >"$S/open.json"
 jq -n '[
-	{number: 120, url: "https://github.com/o/r/pull/120", headRefName: "backport/edera-6.18-lts/pr-10", mergedAt: null, closedAt: "2026-12-05T00:00:00Z"},
-	{number: 121, url: "https://github.com/o/r/pull/121", headRefName: "backport/edera-6.18-lts/pr-11", mergedAt: null, closedAt: "2026-12-05T00:00:00Z"},
-	{number: 122, url: "https://github.com/o/r/pull/122", headRefName: "backport/edera-6.18-lts/pr-12", mergedAt: null, closedAt: "2026-12-05T00:00:00Z"},
-	{number: 123, url: "https://github.com/o/r/pull/123", headRefName: "backport/edera-6.18-lts/pr-12", mergedAt: "2026-12-06T00:00:00Z", closedAt: "2026-12-06T00:00:00Z"}
+	{number: 120, url: "https://github.com/o/r/pull/120", headRefName: "backport/edera-7.4-lts/pr-10", mergedAt: null, closedAt: "2026-12-05T00:00:00Z"},
+	{number: 121, url: "https://github.com/o/r/pull/121", headRefName: "backport/edera-7.4-lts/pr-11", mergedAt: null, closedAt: "2026-12-05T00:00:00Z"},
+	{number: 122, url: "https://github.com/o/r/pull/122", headRefName: "backport/edera-7.4-lts/pr-12", mergedAt: null, closedAt: "2026-12-05T00:00:00Z"},
+	{number: 123, url: "https://github.com/o/r/pull/123", headRefName: "backport/edera-7.4-lts/pr-12", mergedAt: "2026-12-06T00:00:00Z", closedAt: "2026-12-06T00:00:00Z"}
 ]' >"$S/closed.json"
 {
 	mpr 1 2026-12-09T00:00:00Z - "**Backport to \`edera/6.18-lts\`:** proposed in x" false        # healthy

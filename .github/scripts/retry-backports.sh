@@ -2,14 +2,15 @@
 # Dispatches backports of merged edera/mainline pull requests again.
 #
 #   - Every mainline pull request labelled backport-waiting: something it was
-#     waiting for may have landed on edera/6.18-lts since.
+#     waiting for may have landed on the LTS branch since.
 #   - With --stale, also every open backport pull request GitHub can no
-#     longer merge: a rebase of edera/6.18-lts rewrote the history it was
+#     longer merge: a rebase of the LTS branch rewrote the history it was
 #     built on, so it is prepared again from the new tip.
 #
-# Each one is a run of kernel-nightly.yml on edera/6.18-lts with backport_pr
+# Each one is a run of kernel-nightly.yml on the LTS branch with backport_pr
 # set (lts-backport.yml). Needs GH_TOKEN with actions write and pull requests
-# read, and GITHUB_REPOSITORY.
+# read, GITHUB_REPOSITORY, and SOURCE, TARGET and BACKPORT_PREFIX as
+# lts-config.sh prints them.
 #
 # Usage: retry-backports.sh [--stale]
 #
@@ -17,9 +18,8 @@
 
 set -euo pipefail
 
-SOURCE=edera/mainline
-TARGET=edera/6.18-lts
-PREFIX=backport/edera-6.18-lts/pr-
+: "${SOURCE:?}" "${TARGET:?}" "${BACKPORT_PREFIX:?}"
+PREFIX=$BACKPORT_PREFIX
 R=$GITHUB_REPOSITORY
 
 {

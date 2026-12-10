@@ -18,20 +18,37 @@ name: Backport reconciliation
 # Slack when SLACK_WEBHOOK_INFRA_NOTIFY is set. Nothing is announced twice
 # while it stays unresolved.
 #
-# Backports that merged by auto-merge do not start lts-backport-merged.yml,
-# so their Linear issues are completed here too (linear-backport.sh).
+# Backports that merged by auto-merge do not start lts-backport-merged.yml
+# (on the default branch), so their Linear issues are completed here too
+# (linear-backport.sh).
 #
-# Commits edera/6.18-lts lacks altogether are the weekly audit's job
+# Commits the LTS branch lacks altogether are the weekly audit's job
 # (lts-audit.yml); its issue is linked from this one.
 
 on:
   workflow_call:
+    inputs:
+      source:
+        description: The default branch, where Edera work lands first (lts-config.sh)
+        type: string
+        required: true
+      target:
+        description: The LTS branch (lts-config.sh)
+        type: string
+        required: true
+      backport_prefix:
+        description: Backport branch prefix; the pull request number follows (lts-config.sh)
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 env:
   ISSUE_TITLE: Backports that need a person
+  SOURCE: ${{ inputs.source }}
+  TARGET: ${{ inputs.target }}
+  BACKPORT_PREFIX: ${{ inputs.backport_prefix }}
 
 jobs:
   reconcile:
@@ -72,7 +89,7 @@ jobs:
           set -euo pipefail
           while read -r n; do
             echo "Dispatching the backport of #$n"
-            gh workflow run kernel-nightly.yml --repo "$GITHUB_REPOSITORY" --ref edera/6.18-lts -f backport_pr="$n"
+            gh workflow run kernel-nightly.yml --repo "$GITHUB_REPOSITORY" --ref "$TARGET" -f backport_pr="$n"
           done <"$RUNNER_TEMP/out/dispatch"
 
       - name: Complete Linear issues of merged backports
@@ -88,7 +105,7 @@ jobs:
             | select(.mergedAt != null and (.mergedAt | fromdateiso8601) >= $since)
             | "\(.headRefName)\t\(.url)"' "$RUNNER_TEMP/state/closed.json" |
             while IFS=$'\t' read -r head url; do
-              n=${head#backport/edera-6.18-lts/pr-}
+              n=${head#"$BACKPORT_PREFIX"}
               [[ $n =~ ^[0-9]+$ ]] || continue
               bash .github/scripts/linear-backport.sh release "$SERVER/$GITHUB_REPOSITORY/pull/$n" "$url" || true
             done
@@ -130,7 +147,7 @@ jobs:
           fi
 
           audit=$(gh issue list --repo "$R" --state open \
-            --search 'in:title "edera/6.18-lts is missing commits from edera/mainline"' --json url -q '.[0].url // empty')
+            --search "in:title \"$TARGET is missing commits from $SOURCE\"" --json url -q '.[0].url // empty')
           section() { # section <title> <kind>...
             local title=$1 kind lines=
             shift
@@ -141,7 +158,7 @@ jobs:
           body=$out/issue.md
           {
             echo "<!-- lts-reconcile-keys:$(base64 -w0 <"$out/now") -->"
-            echo "Backports of \`edera/mainline\` fixes to \`edera/6.18-lts\` that are stuck and need a person. Updated nightly; this issue closes itself when the list is empty. [Run]($RUN_URL)."
+            echo "Backports of \`$SOURCE\` fixes to \`$TARGET\` that are stuck and need a person. Updated nightly; this issue closes itself when the list is empty. [Run]($RUN_URL)."
             echo
             section "Needs a decision" attention noreason approved closed
             section "Waiting for review" unreviewed
@@ -149,7 +166,7 @@ jobs:
             section "Waiting for earlier backports" waiting
             section "Never started or unowned (dispatched tonight)" unstarted unowned
             if [ -n "$audit" ]; then
-              echo "Commits that \`edera/6.18-lts\` lacks altogether are listed by the weekly audit: $audit."
+              echo "Commits that \`$TARGET\` lacks altogether are listed by the weekly audit: $audit."
             fi
           } >"$body"
 

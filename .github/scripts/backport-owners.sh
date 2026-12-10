@@ -6,7 +6,7 @@
 # backport pull request, and to the mainline pull request while its backport
 # waits or needs attention, so every open backport has a person on it.
 #
-# edera/6.18-lts requires an approval from a code owner, so one code owner is
+# the LTS branch requires an approval from a code owner, so one code owner is
 # always requested. A code owner who approved the mainline pull request has
 # already reviewed the change and is asked first. Otherwise one is picked from
 # CODEOWNERS by the pull request number, so the load spreads, and never the

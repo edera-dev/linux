@@ -28,6 +28,7 @@ esac
 GH
 chmod +x "$WORK/bin/gh"
 export PATH="$WORK/bin:$PATH" GITHUB_REPOSITORY=edera-dev/linux DISPATCHED="$WORK/dispatched"
+export SOURCE=edera/mainline TARGET=edera/6.18-lts BACKPORT_PREFIX=backport/edera-6.18-lts/pr-
 
 failures=0
 ok() { echo "ok   $1"; }

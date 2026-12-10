@@ -3,7 +3,7 @@
 # requests by hand.
 #
 # The backport workflow proposes, retries and refreshes backports, and the
-# weekly audit lists Edera commits edera/6.18-lts lacks. This covers what
+# weekly audit lists Edera commits the LTS branch lacks. This covers what
 # happens in between: a backport that sits unreviewed, fails, conflicts or
 # was closed without merging, a mainline pull request whose backport waits or
 # needs attention for too long, a no-backport label with no reason given, and
@@ -25,14 +25,14 @@
 # A finding's key (kind:number) stays the same from night to night while the
 # problem lasts, which is how the workflow notifies only about new ones.
 #
-# Environment: NOW (epoch seconds, default now), STALE_DAYS (default 3),
-# SINCE_DAYS (how far back merged pull requests are checked, default 60).
+# Environment: SOURCE, TARGET and BACKPORT_PREFIX as lts-config.sh prints
+# them; NOW (epoch seconds, default now), STALE_DAYS (default 3), SINCE_DAYS
+# (how far back merged pull requests are checked, default 60).
 
 set -euo pipefail
 
-SOURCE=edera/mainline
-TARGET=edera/6.18-lts
-PREFIX=backport/edera-6.18-lts/pr-
+: "${SOURCE:?}" "${TARGET:?}" "${BACKPORT_PREFIX:?}"
+PREFIX=$BACKPORT_PREFIX
 MARKER='<!-- lts-backport-status -->'
 NOW=${NOW:-$(date -u +%s)}
 STALE_DAYS=${STALE_DAYS:-3}
@@ -73,7 +73,7 @@ fetch() {
 classify() {
 	local dir=$1 out=$2
 	mkdir -p "$out"
-	jq -rn --argjson now "$NOW" --argjson stale "$((STALE_DAYS * 86400))" --arg prefix "$PREFIX" \
+	jq -rn --argjson now "$NOW" --argjson stale "$((STALE_DAYS * 86400))" --arg prefix "$PREFIX" --arg target "$TARGET" \
 		--slurpfile open "$dir/open.json" --slurpfile closed "$dir/closed.json" --slurpfile merged "$dir/merged.json" '
 		def age($t): ($now - ($t | fromdateiso8601));
 		def days($t): (age($t) / 86400 | floor);
@@ -96,7 +96,7 @@ classify() {
 				["unowned:\($b.number)", "- \(link($b)) has no owner, so it is being prepared again to get one, a code-owner reviewer and auto-merge."]
 			  else empty end),
 			  (if $b.mergeable == "CONFLICTING" then
-				["conflict:\($b.number)", "- \(link($b)) conflicts with `edera/6.18-lts`; the nightly refresh could not rebuild it. Owner \($owner)."]
+				["conflict:\($b.number)", "- \(link($b)) conflicts with `\($target)`; the nightly refresh could not rebuild it. Owner \($owner)."]
 			  else empty end),
 			  (failing($b) as $f | if ($f | length) > 0 then
 				["failing:\($b.number)", "- \(link($b)) has failing checks: \($f | unique | join(", ")). Owner \($owner)."]

@@ -2,7 +2,7 @@
 # Keeps a mainline pull request's Linear issue open until its backport lands.
 #
 # A fix is not done when it merges into edera/mainline: it still has to reach
-# edera/6.18-lts. The issues are the ones Linear has linked to the mainline
+# the LTS branch. The issues are the ones Linear has linked to the mainline
 # pull request (an attachment with the pull request's URL), so a key that is
 # merely mentioned in the description is never touched.
 #
@@ -12,8 +12,9 @@
 #   linear-backport.sh release <mainline-pr-url> <backport-pr-url>
 #       Completes each issue that is still open, with a comment.
 #
-# Needs LINEAR_API_KEY. Without it, it warns and does nothing, as the Linear
-# autotrack workflow does. A Linear failure is a warning, never a failed
+# Needs SOURCE and TARGET as lts-config.sh prints them, and LINEAR_API_KEY.
+# Without the key it warns and does nothing, as the Linear autotrack
+# workflow does. A Linear failure is a warning, never a failed
 # backport.
 
 # GraphQL variables are written $name, so the queries are single-quoted.
@@ -26,6 +27,7 @@ if [ $# -ne 3 ] || { [ "$1" != hold ] && [ "$1" != release ]; }; then
 	exit 2
 fi
 mode=$1 mainline=$2 backport=$3
+: "${SOURCE:?}" "${TARGET:?}"
 
 if [ -z "${LINEAR_API_KEY:-}" ]; then
 	echo "::warning::LINEAR_API_KEY is not set; Linear issues are not updated."
@@ -69,12 +71,12 @@ jq -c '[.data.attachmentsForURL.nodes[].issue] | unique_by(.id) | .[]' <<<"$issu
 
 		case $mode in
 		hold)
-			gql 'mutation($id: String!, $url: String!) { attachmentLinkURL(issueId: $id, url: $url, title: "Backport to 6.18-lts") { success } }' \
-				"$(jq -n --arg id "$id" --arg url "$backport" '{id: $id, url: $url}')" >/dev/null || true
+			gql 'mutation($id: String!, $url: String!, $title: String!) { attachmentLinkURL(issueId: $id, url: $url, title: $title) { success } }' \
+				"$(jq -n --arg id "$id" --arg url "$backport" --arg title "Backport to ${TARGET#edera/}" '{id: $id, url: $url, title: $title}')" >/dev/null || true
 			if [ "$type" = completed ]; then
 				started=$(first_of started)
 				if [ -n "$started" ] && move "$started"; then
-					comment "Reopened: the fix is on edera/mainline but its backport to edera/6.18-lts has not merged yet ($backport). This closes again when it does."
+					comment "Reopened: the fix is on $SOURCE but its backport to $TARGET has not merged yet ($backport). This closes again when it does."
 					echo "Reopened $key until $backport merges."
 				fi
 			else
@@ -86,7 +88,7 @@ jq -c '[.data.attachmentsForURL.nodes[].issue] | unique_by(.id) | .[]' <<<"$issu
 			*)
 				done_state=$(first_of completed)
 				if [ -n "$done_state" ] && move "$done_state"; then
-					comment "The backport to edera/6.18-lts merged ($backport), so the fix is on every supported kernel branch. Whether it has shipped in a Protect release is tracked by the Protect release gate."
+					comment "The backport to $TARGET merged ($backport), so the fix is on every supported kernel branch. Whether it has shipped in a Protect release is tracked by the Protect release gate."
 					echo "Completed $key."
 				fi ;;
 			esac ;;
