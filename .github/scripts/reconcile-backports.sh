@@ -226,7 +226,7 @@ plan() {
 	: >"$out/stuck"
 	if [ "$settled" = true ]; then
 		awk -F'\t' -v OFS='\t' -v handled="$HANDLED" '
-			NR == FNR { seen[$0] = 1; next }
+			FILENAME == ARGV[1] { seen[$0] = 1; next }
 			$1 ~ handled && ($1 in seen) {
 				print "stuck-" $1, $2 " This was already dispatched the night before and has still not settled, so its runs need a look."
 			}' "$out/before.sorted" "$out/findings" >"$out/stuck"
@@ -238,7 +238,7 @@ plan() {
 	# to settle, until it has been announced as stuck: then it waits for a
 	# person.
 	awk -F'\t' -v settled="$settled" '
-		NR == FNR { seen[$0] = 1; next }
+		FILENAME == ARGV[1] { seen[$0] = 1; next }
 		("stuck-" $1) in seen { next }
 		settled == "true" || !($1 in seen) { print $2 }' \
 		"$out/before.sorted" "$out/dispatch.keys" | sort -un >"$out/dispatch"

@@ -204,6 +204,7 @@ plan() { # plan <before keys, space separated> [<before epoch>] -> sets $planned
 	bash "$RECONCILE" plan "$planned" "$planned/before" "${2:-0}" 2>"$WORK/err" || bad "reconciler plan runs" "$(cat "$WORK/err")"
 }
 plan ""
+expect "a first night dispatches everything it handles" "$(paste -sd' ' "$planned/dispatch")" "1 7 14"
 expect "a first night announces everything but what the workflow handles" "$(paste -sd' ' "$planned/new")" \
 	"approved:104 attention:2 closed:10 conflict:103 failing:104 noreason:16 noreason:5 unassigned:113 unreviewed:102 waiting:3"
 plan "approved:104 attention:2 unstarted:7 unowned:101"
