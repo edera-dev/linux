@@ -4,7 +4,8 @@ name: Nightly kernel maintenance
 #
 #   - nightly, rebases it onto stable linux-6.18.y (upstream-rebase.yml), then
 #     retries waiting backports and refreshes the backport pull requests the
-#     rebase left behind (retry-backports.sh);
+#     rebase left behind (retry-backports.sh), then lists every backport that
+#     needs a person (lts-reconcile.yml);
 #   - with backport_pr set, proposes the backport of that merged
 #     edera/mainline pull request instead (lts-backport.yml).
 #     lts-backport-trigger.yml on edera/mainline dispatches this for every
@@ -110,14 +111,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/retry-backports.sh --stale
 
-  backport:
-    if: inputs.backport_pr != '' && !inputs.audit
-    uses: ./.github/workflows/lts-backport.yml
+  # After the retries, whatever they did: everything that now needs a person.
+  reconcile:
+    needs: retry
+    if: always() && inputs.backport_pr == '' && !inputs.audit
+    uses: ./.github/workflows/lts-reconcile.yml
     permissions:
       contents: read
       actions: write
       issues: write
       pull-requests: write
+    secrets: inherit
+
+  backport:
+    if: inputs.backport_pr != '' && !inputs.audit
+    uses: ./.github/workflows/lts-backport.yml
+    permissions:
+      contents: write
+      actions: write
+      issues: write
+      pull-requests: write
+      statuses: write
       id-token: write
     with:
       pr: ${{ inputs.backport_pr }}

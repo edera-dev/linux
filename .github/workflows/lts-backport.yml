@@ -26,6 +26,13 @@ name: LTS backport
 #
 # The result always goes up as a backport/edera-6.18-lts/pr-<N> pull request
 # with both results and Claude's report; nothing here pushes edera/6.18-lts.
+# The mainline pull request's author owns it and is assigned, one code owner
+# is asked to approve it (backport-owners.sh), and both results are posted as
+# commit statuses. A backport with nothing flagged gets auto-merge, so it
+# lands once that approval arrives; anything flagged waits for a person. The
+# fix's Linear issue is held open until the backport merges
+# (linear-backport.sh). A no-backport label needs a "No backport: <reason>"
+# line, or the pull request is marked as needing attention.
 # The mainline pull request gets one status comment, kept up to date, and is
 # labelled backport-needs-attention when there is nothing to propose and a
 # human has to decide.
@@ -116,8 +123,17 @@ jobs:
           case $(jq -r .head.ref <<<"$pr") in
             rebase/*) finish ignored "#$PR is a nightly rebase, not Edera work." ;;
           esac
+          printf '%s\n' "$pr" >"$out/pr.json"
           if jq -e '.labels | map(.name) | index("no-backport")' <<<"$pr" >/dev/null; then
-            finish skipped "#$PR is labelled \`no-backport\`, so it is not backported to \`$TARGET\`."
+            # Opting out is a decision, so it needs a reason someone can read
+            # later: a "No backport: <why>" line in the description or a
+            # comment. The commits stay out of the backport either way.
+            reason_re='^[[:space:]]*[Nn]o [Bb]ackport:[[:space:]]*[^[:space:]]'
+            if jq -r '.body // ""' <<<"$pr" | grep -qE "$reason_re" ||
+               gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -q '.[].body' | grep -qE "$reason_re"; then
+              finish skipped "#$PR is labelled \`no-backport\`, so it is not backported to \`$TARGET\`."
+            fi
+            finish unjustified "#$PR is labelled \`no-backport\` but gives no reason. Add a \`No backport: <reason>\` line to its description or a comment. Until then it is listed as needing attention."
           fi
 
           # The pull request's own commits, as they were reviewed. Their hashes
@@ -127,11 +143,10 @@ jobs:
           echo "head=$head" >> "$GITHUB_OUTPUT"
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" >"$out/pr-commits.json"
           jq -r '.[].sha' "$out/pr-commits.json" >"$out/pr-commits"
-          # Reviewers for the backport: the GitHub accounts of the commits'
-          # authors, or the pull request's author when none of them has one.
-          # Bots are left out.
-          jq -r '.[].author | select(.type? == "User") | .login' "$out/pr-commits.json" | sort -u >"$out/reviewers"
-          [ -s "$out/reviewers" ] || jq -r 'select(.user.type == "User") | .user.login' <<<"$pr" >"$out/reviewers"
+          # The owner, one code owner who has to approve, and the other patch
+          # authors (backport-owners.sh).
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" >"$out/reviews.json"
+          bash "$tools/scripts/backport-owners.sh" "$out/pr.json" "$out/pr-commits.json" "$out/reviews.json" .github/CODEOWNERS >"$out/owners"
           while read -r c; do
             git merge-base --is-ancestor "$c" "$head"
             printf '%s\t%s\n' "$c" "$(git log -1 --format=%s "$c")"
@@ -504,11 +519,15 @@ jobs:
       && needs.backport.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # contents write is for enabling auto-merge with this job's token, which
+    # cannot bypass the review rules on edera/6.18-lts the way the rebase app
+    # can; statuses write is for posting the checker and build results.
     permissions:
-      contents: read
+      contents: write
       actions: write
       issues: write
       pull-requests: write
+      statuses: write
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
@@ -573,6 +592,8 @@ jobs:
           OLD: ${{ needs.prepare.outputs.old }}
           RESULT: ${{ needs.backport.outputs.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PR_URL: ${{ github.server_url }}/${{ github.repository }}/pull/${{ inputs.pr }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
         run: |
           set -euo pipefail
           R=$GITHUB_REPOSITORY
@@ -604,6 +625,15 @@ jobs:
               fi
             done
           }
+          # Whoever owns this backport (backport-owners.sh), or the mainline
+          # pull request's author when the plan stopped before deciding.
+          owner=
+          [ ! -f "$in/plan/owners" ] || owner=$(sed -n 's/^owner //p' "$in/plan/owners" | head -n1)
+          [ -n "$owner" ] || owner=$(jq -r 'select(.user.type == "User") | .user.login' "$in/plan/pr.json")
+          assign() { # assign <issue or pull request number>
+            [ -z "$owner" ] || gh api -X POST "repos/$R/issues/$1/assignees" -f "assignees[]=$owner" >/dev/null ||
+              echo "::warning::Could not assign @$owner to #$1."
+          }
           open_backport() {
             gh pr list --repo "$R" --state open --base "$TARGET" --head "$BRANCH" --json number -q '.[0].number // empty'
           }
@@ -620,8 +650,15 @@ jobs:
               { echo "not needed"; echo; cat "$in/plan/message.md"; } >"$RUNNER_TEMP/c.md"
               status_comment "$RUNNER_TEMP/c.md"
               exit 0 ;;
+            unjustified)
+              set_label backport-needs-attention
+              assign "$PR"
+              { echo "needs attention: no reason given for \`no-backport\`"; echo; cat "$in/plan/message.md"; } >"$RUNNER_TEMP/c.md"
+              status_comment "$RUNNER_TEMP/c.md"
+              exit 0 ;;
             waiting)
               set_label backport-waiting
+              assign "$PR"
               close_backport "Closed while #$PR waits for earlier backports; it is proposed again once they land."
               { echo "waiting"; echo; cat "$in/plan/message.md"; } >"$RUNNER_TEMP/c.md"
               status_comment "$RUNNER_TEMP/c.md"
@@ -645,6 +682,7 @@ jobs:
 
           if [ "$claude_status" = waiting ]; then
             set_label backport-waiting
+            assign "$PR"
             close_backport "Closed while #$PR waits for earlier backports; it is proposed again once they land."
             { echo "waiting (Claude found a dependency)"; echo; cat "$RUNNER_TEMP/report-body.md"; } >"$RUNNER_TEMP/c.md"
             status_comment "$RUNNER_TEMP/c.md"
@@ -668,6 +706,7 @@ jobs:
           fi
           if [ -n "$why" ]; then
             set_label backport-needs-attention
+            assign "$PR"
             {
               echo "needs attention: $why"
               echo
@@ -725,19 +764,62 @@ jobs:
             url=$(GH_TOKEN=$APP_TOKEN gh pr create --repo "$R" --base "$TARGET" --head "$BRANCH" \
               --title "Backport #$PR to 6.18-lts: $TITLE" --body-file "$body")
           fi
+          n=${url##*/}
+          assign "$n"
           # One at a time: GitHub refuses the whole request if any one of
           # them cannot review here, such as an author without access to the
           # repository. A refresh asks them again, since the branch changed.
-          n=${url##*/}
-          while read -r who; do
+          # The code owner goes first: theirs is the approval the branch rules
+          # require.
+          sed -nE 's/^(reviewer|request) //p' "$in/plan/owners" | while read -r who; do
             GH_TOKEN=$APP_TOKEN gh api -X POST "repos/$R/pulls/$n/requested_reviewers" -f "reviewers[]=$who" >/dev/null ||
               echo "::warning::Could not request a review of #$n from @$who."
-          done <"$in/plan/reviewers"
+          done
+
+          # The independent results, on the commit itself, so they show
+          # beside the pull request's other checks.
+          post_status() { # post_status <context> <state> <description>
+            gh api -X POST "repos/$R/statuses/$RESULT" -f context="$1" -f state="$2" \
+              -f description="$3" -f target_url="$RUN_URL" >/dev/null ||
+              echo "::warning::Could not post the $1 status."
+          }
+          if [ "$VERIFY" = clean ]; then
+            post_status lts-backport/checker success "Holds exactly the mainline commits"
+          else
+            post_status lts-backport/checker failure "Differs from the mainline commits; see the description"
+          fi
+          if [ "$BUILD" = success ]; then
+            post_status lts-backport/build success "x86_64 and arm64 vmlinux built"
+          else
+            post_status lts-backport/build failure "A build ${BUILD}"
+          fi
+
+          # A clean backport merges as soon as a code owner approves it. It
+          # is enabled with this job's token, never the rebase app's: the app
+          # may bypass the branch rules, and auto-merge by a bypassing actor
+          # would land the backport without a review. Anything flagged waits
+          # for a person, and a refresh that turns flagged loses auto-merge.
+          if [ "${#flags[@]}" -eq 0 ]; then
+            gh pr merge "$n" --repo "$R" --auto --rebase ||
+              echo "::warning::Could not enable auto-merge on #$n; is auto-merge allowed in the repository settings?"
+          else
+            gh pr merge "$n" --repo "$R" --disable-auto >/dev/null 2>&1 || true
+          fi
+
+          # The fix's Linear issue stays open until this merges.
+          bash "$RUNNER_TEMP/tools/scripts/linear-backport.sh" hold "$PR_URL" "$url" || true
           set_label none
           {
             echo "proposed in $url"
             echo
-            if [ "${#flags[@]}" -gt 0 ]; then for f in "${flags[@]}"; do echo "- $f"; done; else echo "Checks and builds passed."; fi
+            if [ "${#flags[@]}" -gt 0 ]; then
+              for f in "${flags[@]}"; do echo "- $f"; done
+              echo
+              echo "It needs a person to decide; auto-merge is off."
+            else
+              echo "Checks and builds passed. It merges on its own once a code owner approves it."
+            fi
+            [ -z "$owner" ] || { echo; echo "Owner: @$owner."; }
           } >"$RUNNER_TEMP/c.md"
           status_comment "$RUNNER_TEMP/c.md"
           echo "### Proposed: $url" | summary

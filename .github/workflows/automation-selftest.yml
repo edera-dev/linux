@@ -11,7 +11,10 @@ name: Automation self-test
 #     marked UNSURE, stops the automatic push;
 #   - pending-backports.sh, backport-blockers.sh and verify-backport.sh: only
 #     what the LTS tree lacks is offered, in mainline order, and a damaged
-#     backport is flagged or refused.
+#     backport is flagged or refused;
+#   - backport-owners.sh, reconcile-backports.sh and linear-backport.sh: every
+#     backport has an owner and a code owner who can approve it, stuck ones
+#     are found, and a fix's Linear issue stays open until its backport lands.
 #
 # It runs only when the automation itself changes.
 
@@ -27,6 +30,7 @@ on:
       - '.github/workflows/rebase-land.yml'
       - '.github/workflows/lts-backport.yml'
       - '.github/workflows/lts-backport-merged.yml'
+      - '.github/workflows/lts-reconcile.yml'
       - '.github/workflows/automation-selftest.yml'
       - '.automation/**'
 
@@ -67,6 +71,9 @@ jobs:
 
       - name: Backport retry tests
         run: bash .github/scripts/tests/retry-backports.test.sh
+
+      - name: Backport lifecycle tests
+        run: bash .github/scripts/tests/backport-lifecycle.test.sh
 
       - name: Shellcheck
         run: shellcheck .github/scripts/*.sh .github/scripts/tests/*.sh
