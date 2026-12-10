@@ -19,8 +19,8 @@
 #         <out>/dispatch   mainline pull requests to start a backport for,
 #                          or to prepare again because it has no owner
 #
-# Kinds the workflow handles itself (unstarted, unowned) are listed but never
-# announced.
+# Kinds the workflow handles itself (unstarted, unowned, justified) are
+# listed but never announced.
 #
 # A finding's key (kind:number) stays the same from night to night while the
 # problem lasts, which is how the workflow notifies only about new ones.
@@ -57,6 +57,7 @@ fetch() {
 		gh api --paginate "repos/$R/issues/$n/comments" -q '.[] | {body}' |
 			jq -s --arg m "$MARKER" '{
 				status: ([.[] | select(.body | startswith($m)) | .body | split("\n")[1] // ""][0] // null),
+				owner_line: any(.[]; (.body | startswith($m)) and (.body | test("(?m)^Owner: "))),
 				reason: any(.[]; .body | test("(?im)^\\s*no backport:\\s*\\S"))
 			}' >"$dir/c.json"
 		jq --arg n "$n" --slurpfile c "$dir/c.json" '. + {($n): $c[0]}' "$dir/comments.json" >"$dir/c2.json"
@@ -65,6 +66,7 @@ fetch() {
 	rm -f "$dir/c.json"
 	jq --slurpfile c "$dir/comments.json" '[.[] | . + {
 			status: ($c[0][.number | tostring].status // null),
+			owner_line: ($c[0][.number | tostring].owner_line // false),
 			reason: (($c[0][.number | tostring].reason // false) or ((.body // "") | test("(?im)^\\s*no backport:\\s*\\S")))
 		} | del(.body)]' "$dir/merged.raw.json" >"$dir/merged.json"
 	rm -f "$dir/merged.raw.json" "$dir/comments.json"
@@ -87,14 +89,21 @@ classify() {
 			| (.context // .name)];
 
 		$open[0] as $open | $closed[0] as $closed | $merged[0] as $merged
+		| ($merged | map({key: (.number | tostring), value: .}) | from_entries) as $by_number
 		| ($open | map(mainline_of(.)) ) as $in_flight
 		| (
 			($open[] | . as $b
 			| who([$b.assignees[]?.login]) as $owner
 			| who([$b.reviewRequests[]? | .login // empty]) as $asked
-			| (if ($b.assignees | length) == 0 then
-				["unowned:\($b.number)", "- \(link($b)) has no owner, so it is being prepared again to get one, a code-owner reviewer and auto-merge."]
-			  else empty end),
+			| $by_number[mainline_of($b)] as $m
+			| (if ($b.assignees | length) > 0 then empty
+			  elif $m != null and ($m.owner_line | not) then
+				# Proposed before owners were assigned: preparing it again
+				# assigns one. Done once; the status comment then says who.
+				["unowned:\($b.number)", "- \(link($b)) was proposed before backports had owners, so it is being prepared again to get one, a code-owner reviewer and auto-merge."]
+			  else
+				["unassigned:\($b.number)", "- \(link($b)) has no assignee: its owner could not be assigned. Assign whoever should see it through."]
+			  end),
 			  (if $b.mergeable == "CONFLICTING" then
 				["conflict:\($b.number)", "- \(link($b)) conflicts with `\($target)`; the nightly refresh could not rebuild it. Owner \($owner)."]
 			  else empty end),
@@ -110,7 +119,11 @@ classify() {
 
 			($merged[] | . as $m
 			| select($m.headRefName | startswith("rebase/") | not)
-			| (if labelled($m; "backport-needs-attention") then
+			| (if labelled($m; "backport-needs-attention") and labelled($m; "no-backport") and $m.reason then
+				# The reason was added after the fact: running the backport
+				# again settles it as skipped and clears the label.
+				["justified:\($m.number)", "- \(link($m)) \($m.title) now gives its reason for `no-backport`, so it is being settled."]
+			  elif labelled($m; "backport-needs-attention") then
 				["attention:\($m.number)", "- \(link($m)) \($m.title): the backport needs a decision; see the status comment. Owner @\($m.author.login)."]
 			  else empty end),
 			  (if labelled($m; "backport-waiting") and age($m.mergedAt) > $stale then
@@ -119,7 +132,9 @@ classify() {
 			  (if labelled($m; "no-backport") and ($m.reason | not) then
 				["noreason:\($m.number)", "- \(link($m)) \($m.title) is labelled `no-backport` with no reason. Add a `No backport: <reason>` line to its description or a comment. Owner @\($m.author.login)."]
 			  else empty end),
-			  (if ($m.status == null) and (labelled($m; "no-backport") | not) and age($m.mergedAt) > 10800 then
+			  # A backport run can take over six hours before it writes its
+			  # status, so only one older than twelve has really not started.
+			  (if ($m.status == null) and (labelled($m; "no-backport") | not) and age($m.mergedAt) > 43200 then
 				["unstarted:\($m.number)", "- \(link($m)) \($m.title): merged \(days($m.mergedAt)) days ago and no backport was ever started. A backport has been dispatched."]
 			  else empty end),
 			  ([$closed[] | select(mainline_of(.) == ($m.number | tostring)) | select(.mergedAt == null)] as $gone
@@ -138,8 +153,8 @@ classify() {
 	rm "$out/findings.raw"
 	# Backports to start, or to prepare again: by mainline pull request.
 	{
-		sed -n 's/^unstarted:\([0-9]*\)\t.*/\1/p' "$out/findings"
-		sed -n 's/^unowned:\([0-9]*\)\t.*/\1/p' "$out/findings" | while read -r b; do
+		awk -F'\t' '$1 ~ /^(unstarted|justified):[0-9]+$/ { sub(/^[a-z]+:/, "", $1); print $1 }' "$out/findings"
+		awk -F'\t' '$1 ~ /^unowned:[0-9]+$/ { sub(/^[a-z]+:/, "", $1); print $1 }' "$out/findings" | while read -r b; do
 			jq -r --argjson b "$b" --arg p "$PREFIX" '.[] | select(.number == $b) | .headRefName | ltrimstr($p)' "$dir/open.json"
 		done
 	} | sort -un >"$out/dispatch"

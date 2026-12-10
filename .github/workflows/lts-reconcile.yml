@@ -127,7 +127,7 @@ jobs:
 
           # Last night's keys live in the issue itself.
           # Kinds this workflow fixes itself are listed but never announced.
-          cut -f1 "$out/findings" | grep -vE '^(unstarted|unowned):' | sort >"$out/now" || true
+          cut -f1 "$out/findings" | grep -vE '^(unstarted|unowned|justified):' | sort >"$out/now" || true
           : >"$out/before"
           if [ -n "$existing" ]; then
             gh issue view "$existing" --repo "$R" --json body -q .body |
@@ -160,11 +160,11 @@ jobs:
             echo "<!-- lts-reconcile-keys:$(base64 -w0 <"$out/now") -->"
             echo "Backports of \`$SOURCE\` fixes to \`$TARGET\` that are stuck and need a person. Updated nightly; this issue closes itself when the list is empty. [Run]($RUN_URL)."
             echo
-            section "Needs a decision" attention noreason approved closed
+            section "Needs a decision" attention noreason approved closed unassigned
             section "Waiting for review" unreviewed
             section "Failing or conflicting" failing conflict
             section "Waiting for earlier backports" waiting
-            section "Never started or unowned (dispatched tonight)" unstarted unowned
+            section "Being handled (dispatched tonight)" unstarted unowned justified
             if [ -n "$audit" ]; then
               echo "Commits that \`$TARGET\` lacks altogether are listed by the weekly audit: $audit."
             fi

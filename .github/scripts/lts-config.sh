@@ -20,8 +20,9 @@
 
 set -euo pipefail
 
+# Used as is, never trimmed: rebase-land.yml compares vars.LTS_BRANCH
+# directly, so a padded value must fail here rather than there.
 target=${LTS_BRANCH:-}
-target=${target//[[:space:]]/}
 if ! [[ $target =~ ^edera/([0-9]+\.[0-9]+)-lts$ ]]; then
 	echo "::error::The repository variable LTS_BRANCH must name the LTS branch, like edera/X.Y-lts; it is '${LTS_BRANCH:-}'." >&2
 	exit 1

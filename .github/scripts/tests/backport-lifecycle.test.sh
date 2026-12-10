@@ -42,9 +42,9 @@ expect "every name follows from LTS_BRANCH" \
 	"$(LTS_BRANCH=edera/7.4-lts DEFAULT_BRANCH=edera/mainline bash "$CONFIG" | paste -sd'|' -)" \
 	"SOURCE=edera/mainline|TARGET=edera/7.4-lts|TARGET_UPSTREAM_BRANCH=linux-7.4.y|LTS_KEY=7.4-lts|BACKPORT_PREFIX=backport/edera-7.4-lts/pr-|REBASE_PREFIX=rebase/edera-7.4-lts/"
 expect "today's LTS keeps today's branch names" \
-	"$(LTS_BRANCH=' edera/6.18-lts ' DEFAULT_BRANCH=edera/mainline bash "$CONFIG" | grep -E '^(BACKPORT|REBASE)_PREFIX=' | paste -sd'|' -)" \
+	"$(LTS_BRANCH=edera/6.18-lts DEFAULT_BRANCH=edera/mainline bash "$CONFIG" | grep -E '^(BACKPORT|REBASE)_PREFIX=' | paste -sd'|' -)" \
 	"BACKPORT_PREFIX=backport/edera-6.18-lts/pr-|REBASE_PREFIX=rebase/edera-6.18-lts/"
-for bad_value in "" edera/mainline 6.18-lts edera/6.18-lts/x; do
+for bad_value in "" edera/mainline 6.18-lts edera/6.18-lts/x " edera/6.18-lts "; do
 	if LTS_BRANCH=$bad_value DEFAULT_BRANCH=edera/mainline bash "$CONFIG" >/dev/null 2>&1; then
 		bad "LTS_BRANCH='$bad_value' is refused"
 	else
@@ -116,7 +116,7 @@ bp() { # bp <n> <created> <review> <mergeable> <failing check or -> <auto-merge 
 		reviewDecision: $r, mergeable: $m,
 		statusCheckRollup: (if $f == "-" then [{context: "lts-backport/build", state: "SUCCESS"}]
 			else [{context: $f, state: "FAILURE"}] end),
-		assignees: (if $n == 101 then [] else [{login: "dave"}] end), reviewRequests: [{login: "bob"}],
+		assignees: (if $n == 101 or $n == 113 then [] else [{login: "dave"}] end), reviewRequests: [{login: "bob"}],
 		autoMergeRequest: (if $a == "yes" then {} else null end)}'
 }
 mpr() { # mpr <n> <merged> <labels csv or -> <status line or -> <reason: true/false> [head]
@@ -132,6 +132,7 @@ mpr() { # mpr <n> <merged> <labels csv or -> <status line or -> <reason: true/fa
 	bp 103 2026-12-09T00:00:00Z REVIEW_REQUIRED CONFLICTING - no # conflict
 	bp 104 2026-12-09T00:00:00Z APPROVED MERGEABLE e2e no        # failing, approved not merging
 	bp 105 2026-12-01T00:00:00Z APPROVED MERGEABLE - yes         # approved, merging: nothing
+	bp 113 2026-12-09T00:00:00Z REVIEW_REQUIRED MERGEABLE - yes  # owner named but not assignable
 } | jq -s . >"$S/open.json"
 jq -n '[
 	{number: 120, url: "https://github.com/o/r/pull/120", headRefName: "backport/edera-7.4-lts/pr-10", mergedAt: null, closedAt: "2026-12-05T00:00:00Z"},
@@ -152,12 +153,15 @@ jq -n '[
 	mpr 10 2026-12-01T00:00:00Z - "**Backport:** proposed in y" false                             # closed, nothing replaced it
 	mpr 11 2026-12-01T00:00:00Z - "**Backport:** waiting" false                                   # closed by the automation: nothing
 	mpr 12 2026-12-01T00:00:00Z - "**Backport:** proposed in y" false                             # closed, then merged: nothing
-} | jq -s . >"$S/merged.json"
+	mpr 13 2026-12-09T00:00:00Z - "**Backport:** proposed in z" false                             # its backport is unassigned
+	mpr 14 2026-12-09T00:00:00Z no-backport,backport-needs-attention "**Backport:** needs attention: no reason" true # reason added later
+	mpr 15 2026-12-10T07:00:00Z - - false                                                         # merged 5 hours ago, may still be running
+} | jq -s 'map(if .number == 13 then . + {owner_line: true} else . end)' >"$S/merged.json"
 
 if bash "$RECONCILE" classify "$S" "$WORK/out" 2>"$WORK/err"; then
 	expect "reconciler finds each stuck backport, and nothing healthy" "$(cut -f1 "$WORK/out/findings" | paste -sd' ' -)" \
-		"approved:104 attention:2 closed:10 conflict:103 failing:104 noreason:5 unowned:101 unreviewed:102 unstarted:7 waiting:3"
-	expect "never-started and unowned backports are dispatched, by mainline number" "$(paste -sd' ' "$WORK/out/dispatch")" "1 7"
+		"approved:104 attention:2 closed:10 conflict:103 failing:104 justified:14 noreason:5 unassigned:113 unowned:101 unreviewed:102 unstarted:7 waiting:3"
+	expect "never-started, justified and never-owned backports are dispatched, by mainline number" "$(paste -sd' ' "$WORK/out/dispatch")" "1 7 14"
 	line=$(awk -F'\t' '$1 == "unreviewed:102" { print $2 }' "$WORK/out/findings")
 	case $line in
 	*"waited 9 days"*"Owner @dave"*"@bob"*) ok "a finding names how long, the owner and the reviewer" ;;

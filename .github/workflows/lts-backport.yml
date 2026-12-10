@@ -145,8 +145,10 @@ jobs:
             # later: a "No backport: <why>" line in the description or a
             # comment. The commits stay out of the backport either way.
             reason_re='^[[:space:]]*[Nn]o [Bb]ackport:[[:space:]]*[^[:space:]]'
-            if jq -r '.body // ""' <<<"$pr" | grep -qE "$reason_re" ||
-               gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -q '.[].body' | grep -qE "$reason_re"; then
+            # Read every page before matching: grep -q stopping early would
+            # fail gh's write of the next page under pipefail.
+            texts=$(jq -r '.body // ""' <<<"$pr"; gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -q '.[].body')
+            if grep -qE "$reason_re" <<<"$texts"; then
               finish skipped "#$PR is labelled \`no-backport\`, so it is not backported to \`$TARGET\`."
             fi
             finish unjustified "#$PR is labelled \`no-backport\` but gives no reason. Add a \`No backport: <reason>\` line to its description or a comment. Until then it is listed as needing attention."
@@ -770,6 +772,12 @@ jobs:
             mv "$body.cut" "$body"
           fi
 
+          # Auto-merge from an earlier clean run must not carry over to a new
+          # head. It is turned off before the push and turned back on below
+          # only for a clean result.
+          n=$(open_backport)
+          [ -z "$n" ] || gh pr merge "$n" --repo "$R" --disable-auto >/dev/null 2>&1 || true
+
           # The branch belongs to this automation; a retry replaces it.
           git push --force "https://x-access-token:${APP_TOKEN}@github.com/${R}.git" "$RESULT:refs/heads/$BRANCH"
           n=$(open_backport)
@@ -818,8 +826,6 @@ jobs:
           if [ "${#flags[@]}" -eq 0 ]; then
             gh pr merge "$n" --repo "$R" --auto --rebase ||
               echo "::warning::Could not enable auto-merge on #$n; is auto-merge allowed in the repository settings?"
-          else
-            gh pr merge "$n" --repo "$R" --disable-auto >/dev/null 2>&1 || true
           fi
 
           # The fix's Linear issue stays open until this merges.
@@ -835,7 +841,10 @@ jobs:
             else
               echo "Checks and builds passed. It merges on its own once a code owner approves it."
             fi
-            [ -z "$owner" ] || { echo; echo "Owner: @$owner."; }
+            # The reconciler reads this line to tell a backport that was
+            # never given an owner from one whose owner could not be assigned.
+            echo
+            if [ -n "$owner" ]; then echo "Owner: @$owner."; else echo "Owner: none found."; fi
           } >"$RUNNER_TEMP/c.md"
           status_comment "$RUNNER_TEMP/c.md"
           echo "### Proposed: $url" | summary
