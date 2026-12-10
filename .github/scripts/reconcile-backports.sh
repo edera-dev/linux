@@ -22,6 +22,11 @@
 # Kinds the workflow handles itself (unstarted, unowned, justified) are
 # listed but never announced.
 #
+#   reconcile-backports.sh render <out> <run url> [<audit issue url>]
+#       Prints the tracking issue's body from <out>/findings. Its first line
+#       records the keys of the findings that are announced, for the next
+#       night to compare against.
+#
 # A finding's key (kind:number) stays the same from night to night while the
 # problem lasts, which is how the workflow notifies only about new ones.
 #
@@ -58,7 +63,7 @@ fetch() {
 			jq -s --arg m "$MARKER" '{
 				status: ([.[] | select(.body | startswith($m)) | .body | split("\n")[1] // ""][0] // null),
 				owner_line: any(.[]; (.body | startswith($m)) and (.body | test("(?m)^Owner: "))),
-				reason: any(.[]; .body | test("(?im)^\\s*no backport:\\s*\\S"))
+				reason: any(.[]; .body | test("(?im)^[ \\t]*no backport:[ \\t]*[^ \\t\\n]"))
 			}' >"$dir/c.json"
 		jq --arg n "$n" --slurpfile c "$dir/c.json" '. + {($n): $c[0]}' "$dir/comments.json" >"$dir/c2.json"
 		mv "$dir/c2.json" "$dir/comments.json"
@@ -67,7 +72,7 @@ fetch() {
 	jq --slurpfile c "$dir/comments.json" '[.[] | . + {
 			status: ($c[0][.number | tostring].status // null),
 			owner_line: ($c[0][.number | tostring].owner_line // false),
-			reason: (($c[0][.number | tostring].reason // false) or ((.body // "") | test("(?im)^\\s*no backport:\\s*\\S")))
+			reason: (($c[0][.number | tostring].reason // false) or ((.body // "") | test("(?im)^[ \\t]*no backport:[ \\t]*[^ \\t\\n]")))
 		} | del(.body)]' "$dir/merged.raw.json" >"$dir/merged.json"
 	rm -f "$dir/merged.raw.json" "$dir/comments.json"
 }
@@ -160,8 +165,40 @@ classify() {
 	} | sort -un >"$out/dispatch"
 }
 
+# The keys that are announced: every finding but the ones the workflow
+# handles itself.
+announced_keys() { cut -f1 "$1/findings" | { grep -vE '^(unstarted|unowned|justified):' || true; } | sort; }
+
+render() {
+	local out=$1 run_url=$2 audit=${3:-}
+	section() { # section <title> <kind>...
+		local title=$1 kind lines=
+		shift
+		# Each kind's lines on their own: $(...) drops the last newline, so
+		# it is added back before the next kind's.
+		for kind in "$@"; do
+			lines+=$(awk -F'\t' -v k="$kind" 'index($1, k ":") == 1 { print $2 }' "$out/findings")$'\n'
+		done
+		lines=$(sed '/^$/d' <<<"$lines")
+		[ -z "$lines" ] || printf '## %s\n\n%s\n\n' "$title" "$lines"
+	}
+	echo "<!-- lts-reconcile-keys:$(announced_keys "$out" | base64 | tr -d '\n') -->"
+	echo "Backports of \`$SOURCE\` fixes to \`$TARGET\` that are stuck and need a person. Updated nightly; this issue closes itself when the list is empty. [Run]($run_url)."
+	echo
+	section "Needs a decision" attention noreason approved closed unassigned
+	section "Waiting for review" unreviewed
+	section "Failing or conflicting" failing conflict
+	section "Waiting for earlier backports" waiting
+	section "Being handled (dispatched tonight)" unstarted unowned justified
+	if [ -n "$audit" ]; then
+		echo "Commits that \`$TARGET\` lacks altogether are listed by the weekly audit: $audit."
+	fi
+}
+
 case ${1:-} in
+keys) [ $# -eq 2 ] || { echo "usage: $0 keys <out>" >&2; exit 2; }; announced_keys "$2" ;;
+render) [ $# -ge 3 ] && [ $# -le 4 ] || { echo "usage: $0 render <out> <run url> [<audit url>]" >&2; exit 2; }; render "$2" "$3" "${4:-}" ;;
 fetch) [ $# -eq 2 ] || { echo "usage: $0 fetch <dir>" >&2; exit 2; }; fetch "$2" ;;
 classify) [ $# -eq 3 ] || { echo "usage: $0 classify <dir> <out>" >&2; exit 2; }; classify "$2" "$3" ;;
-*) echo "usage: $0 fetch <dir> | classify <dir> <out>" >&2; exit 2 ;;
+*) echo "usage: $0 fetch <dir> | classify <dir> <out> | render <out> <run url> [<audit url>] | keys <out>" >&2; exit 2 ;;
 esac

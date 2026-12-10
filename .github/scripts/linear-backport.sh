@@ -6,11 +6,14 @@
 # pull request (an attachment with the pull request's URL), so a key that is
 # merely mentioned in the description is never touched.
 #
-#   linear-backport.sh hold <mainline-pr-url> <backport-pr-url>
-#       Links the backport to each issue, and reopens any that is already
-#       completed, with a comment saying what it waits for.
-#   linear-backport.sh release <mainline-pr-url> <backport-pr-url>
-#       Completes each issue that is still open, with a comment.
+#   linear-backport.sh hold <mainline-pr-url> <backport-pr-url or ->
+#       Links the backport, when there is one, to each issue, and reopens any
+#       that is already completed, with a comment saying what it waits for.
+#       "-" is a backport that waits or needs attention and has no pull
+#       request yet.
+#   linear-backport.sh release <mainline-pr-url> <backport-pr-url or ->
+#       Completes each issue that is still open, with a comment. "-" is a
+#       fix settled as needing no backport.
 #
 # Needs SOURCE and TARGET as lts-config.sh prints them, and LINEAR_API_KEY.
 # Without the key it warns and does nothing, as the Linear autotrack
@@ -23,7 +26,7 @@
 set -euo pipefail
 
 if [ $# -ne 3 ] || { [ "$1" != hold ] && [ "$1" != release ]; }; then
-	echo "usage: $0 hold|release <mainline-pr-url> <backport-pr-url>" >&2
+	echo "usage: $0 hold|release <mainline-pr-url> <backport-pr-url or ->" >&2
 	exit 2
 fi
 mode=$1 mainline=$2 backport=$3
@@ -71,12 +74,17 @@ jq -c '[.data.attachmentsForURL.nodes[].issue] | unique_by(.id) | .[]' <<<"$issu
 
 		case $mode in
 		hold)
-			gql 'mutation($id: String!, $url: String!, $title: String!) { attachmentLinkURL(issueId: $id, url: $url, title: $title) { success } }' \
+			[ "$backport" = - ] ||
+				gql 'mutation($id: String!, $url: String!, $title: String!) { attachmentLinkURL(issueId: $id, url: $url, title: $title) { success } }' \
 				"$(jq -n --arg id "$id" --arg url "$backport" --arg title "Backport to ${TARGET#edera/}" '{id: $id, url: $url, title: $title}')" >/dev/null || true
 			if [ "$type" = completed ]; then
 				started=$(first_of started)
 				if [ -n "$started" ] && move "$started"; then
-					comment "Reopened: the fix is on $SOURCE but its backport to $TARGET has not merged yet ($backport). This closes again when it does."
+					if [ "$backport" = - ]; then
+						comment "Reopened: the fix is on $SOURCE but its backport to $TARGET has not been proposed yet; it is waiting or needs attention. This closes again when the backport merges."
+					else
+						comment "Reopened: the fix is on $SOURCE but its backport to $TARGET has not merged yet ($backport). This closes again when it does."
+					fi
 					echo "Reopened $key until $backport merges."
 				fi
 			else
@@ -88,7 +96,11 @@ jq -c '[.data.attachmentsForURL.nodes[].issue] | unique_by(.id) | .[]' <<<"$issu
 			*)
 				done_state=$(first_of completed)
 				if [ -n "$done_state" ] && move "$done_state"; then
-					comment "The backport to $TARGET merged ($backport), so the fix is on every supported kernel branch. Whether it has shipped in a Protect release is tracked by the Protect release gate."
+					if [ "$backport" = - ]; then
+						comment "No backport to $TARGET is needed, so the fix is done. Whether it has shipped in a Protect release is tracked by the Protect release gate."
+					else
+						comment "The backport to $TARGET merged ($backport), so the fix is on every supported kernel branch. Whether it has shipped in a Protect release is tracked by the Protect release gate."
+					fi
 					echo "Completed $key."
 				fi ;;
 			esac ;;

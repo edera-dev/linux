@@ -57,11 +57,15 @@ jobs:
     concurrency:
       group: lts-reconcile-issue
       cancel-in-progress: false
+    # checks and statuses read let the pull request listing include
+    # statusCheckRollup.
     permissions:
       contents: read
       actions: write
+      checks: read
       issues: write
       pull-requests: write
+      statuses: read
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
@@ -127,7 +131,7 @@ jobs:
 
           # Last night's keys live in the issue itself.
           # Kinds this workflow fixes itself are listed but never announced.
-          cut -f1 "$out/findings" | grep -vE '^(unstarted|unowned|justified):' | sort >"$out/now" || true
+          bash .github/scripts/reconcile-backports.sh keys "$out" >"$out/now"
           : >"$out/before"
           if [ -n "$existing" ]; then
             gh issue view "$existing" --repo "$R" --json body -q .body |
@@ -148,27 +152,8 @@ jobs:
 
           audit=$(gh issue list --repo "$R" --state open \
             --search "in:title \"$TARGET is missing commits from $SOURCE\"" --json url -q '.[0].url // empty')
-          section() { # section <title> <kind>...
-            local title=$1 kind lines=
-            shift
-            for kind in "$@"; do lines+=$(awk -F'\t' -v k="$kind" 'index($1, k ":") == 1 { print $2 }' "$out/findings"; echo); done
-            lines=$(sed '/^$/d' <<<"$lines")
-            [ -z "$lines" ] || printf '## %s\n\n%s\n\n' "$title" "$lines"
-          }
           body=$out/issue.md
-          {
-            echo "<!-- lts-reconcile-keys:$(base64 -w0 <"$out/now") -->"
-            echo "Backports of \`$SOURCE\` fixes to \`$TARGET\` that are stuck and need a person. Updated nightly; this issue closes itself when the list is empty. [Run]($RUN_URL)."
-            echo
-            section "Needs a decision" attention noreason approved closed unassigned
-            section "Waiting for review" unreviewed
-            section "Failing or conflicting" failing conflict
-            section "Waiting for earlier backports" waiting
-            section "Being handled (dispatched tonight)" unstarted unowned justified
-            if [ -n "$audit" ]; then
-              echo "Commits that \`$TARGET\` lacks altogether are listed by the weekly audit: $audit."
-            fi
-          } >"$body"
+          bash .github/scripts/reconcile-backports.sh render "$out" "$RUN_URL" "$audit" >"$body"
 
           if [ -z "$existing" ]; then
             url=$(gh issue create --repo "$R" --title "$ISSUE_TITLE" --body-file "$body")

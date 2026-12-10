@@ -144,11 +144,12 @@ jobs:
             # Opting out is a decision, so it needs a reason someone can read
             # later: a "No backport: <why>" line in the description or a
             # comment. The commits stay out of the backport either way.
-            reason_re='^[[:space:]]*[Nn]o [Bb]ackport:[[:space:]]*[^[:space:]]'
+            # The same rule as reconcile-backports.sh: one line, any case.
+            reason_re='^[[:space:]]*no backport:[[:space:]]*[^[:space:]]'
             # Read every page before matching: grep -q stopping early would
             # fail gh's write of the next page under pipefail.
             texts=$(jq -r '.body // ""' <<<"$pr"; gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -q '.[].body')
-            if grep -qE "$reason_re" <<<"$texts"; then
+            if grep -qiE "$reason_re" <<<"$texts"; then
               finish skipped "#$PR is labelled \`no-backport\`, so it is not backported to \`$TARGET\`."
             fi
             finish unjustified "#$PR is labelled \`no-backport\` but gives no reason. Add a \`No backport: <reason>\` line to its description or a comment. Until then it is listed as needing attention."
@@ -619,10 +620,21 @@ jobs:
           summary() { cat >> "$GITHUB_STEP_SUMMARY"; }
 
           # One status comment on the mainline pull request, kept up to date.
+          # It always names the owner: the reconciler reads that line to tell
+          # a backport that never had an owner from one whose owner could not
+          # be assigned.
           marker='<!-- lts-backport-status -->'
           status_comment() { # status_comment <markdown-file>
             local id
-            { echo "$marker"; echo "**Backport to \`$TARGET\`:** $(head -n1 "$1")"; tail -n +2 "$1"; echo; echo "[Run log]($RUN_URL)"; } >"$1.full"
+            {
+              echo "$marker"
+              echo "**Backport to \`$TARGET\`:** $(head -n1 "$1")"
+              tail -n +2 "$1"
+              echo
+              if [ -n "$owner" ]; then echo "Owner: @$owner."; else echo "Owner: none found."; fi
+              echo
+              echo "[Run log]($RUN_URL)"
+            } >"$1.full"
             id=$(gh api --paginate "repos/$R/issues/$PR/comments" \
               -q ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n1)
             if [ -n "$id" ]; then
@@ -655,6 +667,17 @@ jobs:
           open_backport() {
             gh pr list --repo "$R" --state open --base "$TARGET" --head "$BRANCH" --json number -q '.[0].number // empty'
           }
+          # A backport left open while it needs attention has an owner too.
+          assign_open_backport() {
+            local n
+            n=$(open_backport)
+            [ -z "$n" ] || assign "$n"
+          }
+          # The fix's Linear issue stays open until the backport lands, or
+          # until it is settled that none is needed.
+          linear() { # linear <hold|release> [backport url]
+            bash "$RUNNER_TEMP/tools/scripts/linear-backport.sh" "$1" "$PR_URL" "${2:--}" || true
+          }
           close_backport() { # close_backport <reason>
             local n
             n=$(open_backport)
@@ -667,16 +690,20 @@ jobs:
               close_backport "Closed: $(cat "$in/plan/message.md")"
               { echo "not needed"; echo; cat "$in/plan/message.md"; } >"$RUNNER_TEMP/c.md"
               status_comment "$RUNNER_TEMP/c.md"
+              linear release
               exit 0 ;;
             unjustified)
               set_label backport-needs-attention
               assign "$PR"
+              assign_open_backport
+              linear hold
               { echo "needs attention: no reason given for \`no-backport\`"; echo; cat "$in/plan/message.md"; } >"$RUNNER_TEMP/c.md"
               status_comment "$RUNNER_TEMP/c.md"
               exit 0 ;;
             waiting)
               set_label backport-waiting
               assign "$PR"
+              linear hold
               close_backport "Closed while #$PR waits for earlier backports; it is proposed again once they land."
               { echo "waiting"; echo; cat "$in/plan/message.md"; } >"$RUNNER_TEMP/c.md"
               status_comment "$RUNNER_TEMP/c.md"
@@ -701,6 +728,7 @@ jobs:
           if [ "$claude_status" = waiting ]; then
             set_label backport-waiting
             assign "$PR"
+            linear hold
             close_backport "Closed while #$PR waits for earlier backports; it is proposed again once they land."
             { echo "waiting (Claude found a dependency)"; echo; cat "$RUNNER_TEMP/report-body.md"; } >"$RUNNER_TEMP/c.md"
             status_comment "$RUNNER_TEMP/c.md"
@@ -725,6 +753,8 @@ jobs:
           if [ -n "$why" ]; then
             set_label backport-needs-attention
             assign "$PR"
+            assign_open_backport
+            linear hold
             {
               echo "needs attention: $why"
               echo
@@ -828,8 +858,7 @@ jobs:
               echo "::warning::Could not enable auto-merge on #$n; is auto-merge allowed in the repository settings?"
           fi
 
-          # The fix's Linear issue stays open until this merges.
-          bash "$RUNNER_TEMP/tools/scripts/linear-backport.sh" hold "$PR_URL" "$url" || true
+          linear hold "$url"
           set_label none
           {
             echo "proposed in $url"
@@ -841,10 +870,6 @@ jobs:
             else
               echo "Checks and builds passed. It merges on its own once a code owner approves it."
             fi
-            # The reconciler reads this line to tell a backport that was
-            # never given an owner from one whose owner could not be assigned.
-            echo
-            if [ -n "$owner" ]; then echo "Owner: @$owner."; else echo "Owner: none found."; fi
           } >"$RUNNER_TEMP/c.md"
           status_comment "$RUNNER_TEMP/c.md"
           echo "### Proposed: $url" | summary

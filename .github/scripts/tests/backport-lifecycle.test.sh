@@ -173,6 +173,18 @@ else
 	bad "reconciler classify runs" "$(cat "$WORK/err")"
 fi
 
+if bash "$RECONCILE" render "$WORK/out" https://run.example/1 https://audit.example/2 >"$WORK/issue.md" 2>"$WORK/err"; then
+	section=$(awk '/^## Needs a decision/ { on = 1; next } /^## / { on = 0 } on && /^- /' "$WORK/issue.md")
+	expect "each finding in a shared section is its own bullet" "$(grep -c . <<<"$section")" "5"
+	keys=$(sed -n 's/^<!-- lts-reconcile-keys:\([A-Za-z0-9+\/=]*\) -->$/\1/p' "$WORK/issue.md" | base64 -d | paste -sd' ' -)
+	expect "the recorded keys leave out what the workflow handles itself" "$keys" \
+		"approved:104 attention:2 closed:10 conflict:103 failing:104 noreason:5 unassigned:113 unreviewed:102 waiting:3"
+	expect "the keys mode agrees with the issue" "$(bash "$RECONCILE" keys "$WORK/out" | paste -sd' ' -)" "$keys"
+	if grep -q 'https://audit.example/2' "$WORK/issue.md"; then ok "the issue links the audit"; else bad "the issue links the audit"; fi
+else
+	bad "reconciler render runs" "$(cat "$WORK/err")"
+fi
+
 jq -n '[]' >"$S/open.json"; jq -n '[]' >"$S/closed.json"; jq -n '[]' >"$S/merged.json"
 if bash "$RECONCILE" classify "$S" "$WORK/empty" 2>"$WORK/err"; then
 	expect "nothing to reconcile writes empty lists" "$(cat "$WORK/empty/findings" "$WORK/empty/dispatch")" ""
@@ -211,9 +223,9 @@ esac
 CURL
 chmod +x "$WORK/bin/curl"
 export LOG="$WORK/linear.log" LINKED_URL=https://github.com/o/r/pull/5 LINEAR_API_KEY=test
-linear() { # linear <state> <mode> <mainline url>
+linear() { # linear <state> <mode> <mainline url> [backport url]
 	: >"$LOG"
-	STATE=$1 PATH="$WORK/bin:$PATH" bash "$LINEAR" "$2" "$3" https://github.com/o/r/pull/55 >/dev/null 2>"$WORK/err" ||
+	STATE=$1 PATH="$WORK/bin:$PATH" bash "$LINEAR" "$2" "$3" "${4:-https://github.com/o/r/pull/55}" >/dev/null 2>"$WORK/err" ||
 		bad "linear-backport.sh $2 runs" "$(cat "$WORK/err")"
 	paste -sd'|' "$LOG"
 }
@@ -224,6 +236,9 @@ expect "hold leaves an open issue open, and only links the backport" \
 expect "release completes an open issue" "$(linear started release "$LINKED_URL")" "move s-done|comment"
 expect "release leaves a completed issue alone" "$(linear completed release "$LINKED_URL")" ""
 expect "release leaves a canceled issue alone" "$(linear canceled release "$LINKED_URL")" ""
+expect "hold with no backport yet reopens without linking anything" \
+	"$(linear completed hold "$LINKED_URL" -)" "move s-progress|comment"
+expect "release with no backport needed completes an open issue" "$(linear started release "$LINKED_URL" -)" "move s-done|comment"
 expect "a pull request with no linked issue touches nothing" "$(linear completed hold https://github.com/o/r/pull/6)" ""
 : >"$LOG"
 if out=$(LINEAR_API_KEY='' PATH="$WORK/bin:$PATH" bash "$LINEAR" hold "$LINKED_URL" x 2>&1) && [ ! -s "$LOG" ]; then
