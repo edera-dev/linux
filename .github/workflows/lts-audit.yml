@@ -1,6 +1,6 @@
 name: LTS audit
 
-# Checks that edera/6.18-lts has every Edera commit edera/mainline has, and
+# Checks that the LTS branch has every Edera commit edera/mainline has, and
 # keeps one issue open about the ones it lacks. Called by kernel-nightly.yml
 # when it is dispatched with audit: lts-audit-trigger.yml on edera/mainline
 # does that weekly.
@@ -26,18 +26,31 @@ name: LTS audit
 
 on:
   workflow_call:
+    inputs:
+      source:
+        description: The default branch, where Edera work lands first (lts-config.sh)
+        type: string
+        required: true
+      target:
+        description: The LTS branch (lts-config.sh)
+        type: string
+        required: true
+      target_upstream_branch:
+        description: The stable branch the LTS branch is rebased onto (lts-config.sh)
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 env:
-  SOURCE: edera/mainline
+  SOURCE: ${{ inputs.source }}
   SOURCE_UPSTREAM_URL: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
   SOURCE_UPSTREAM_BRANCH: master
-  TARGET: edera/6.18-lts
+  TARGET: ${{ inputs.target }}
   TARGET_UPSTREAM_URL: https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
-  TARGET_UPSTREAM_BRANCH: linux-6.18.y
-  ISSUE_TITLE: edera/6.18-lts is missing commits from edera/mainline
+  TARGET_UPSTREAM_BRANCH: ${{ inputs.target_upstream_branch }}
+  ISSUE_TITLE: ${{ inputs.target }} is missing commits from ${{ inputs.source }}
 
 jobs:
   prepare:
@@ -238,7 +251,7 @@ jobs:
           anthropic_workspace_id:       '${{ steps.ids.outputs.ws }}'
           allowed_bots:                 'github-actions'
           prompt: |
-            Audit edera/6.18-lts for Edera commits from edera/mainline that it
+            Audit ${{ inputs.target }} for Edera commits from ${{ inputs.source }} that it
             lacks, by following .rebase-tools/skills/lts-audit/SKILL.md
             exactly. Read it in full before you start.
 

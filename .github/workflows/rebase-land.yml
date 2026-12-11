@@ -9,7 +9,7 @@ name: Land upstream rebase
 # was approved, and GitHub then marks the pull request merged.
 #
 # A review runs this workflow from the pull request's merge ref, which is why
-# it lives on edera/6.18-lts. edera/mainline carries its own copy for its
+# it lives on the LTS branch (vars.LTS_BRANCH). edera/mainline carries its own copy for its
 # own rebases. GitHub starts nothing for a pull request it cannot compute a
 # merge ref for, and a rebase often conflicts with the tree it replaces, so
 # an approval can also be landed by running this workflow with the pull
@@ -17,8 +17,8 @@ name: Land upstream rebase
 # head, from a reviewer whose latest review is still an approval.
 #
 # What has to hold before anything is pushed:
-#   - the pull request is a rebase/edera-6.18-lts/... branch from this
-#     repository, targeting edera/6.18-lts;
+#   - the pull request is a rebase/edera-X.Y-lts/... branch from this
+#     repository, targeting the LTS branch;
 #   - the review approved the current head, not an earlier one;
 #   - the approver has write access;
 #   - the tree is still the tip the branch was made from. The branch name
@@ -43,7 +43,7 @@ permissions:
 concurrency:
   # Shared with the nightly's publish jobs, so nothing else moves the tree
   # while this runs.
-  group: push-edera/6.18-lts
+  group: push-${{ vars.LTS_BRANCH }}
   cancel-in-progress: false
 
 jobs:
@@ -52,8 +52,8 @@ jobs:
       github.event_name == 'workflow_dispatch'
       || (github.event.review.state == 'approved'
           && github.event.pull_request.head.repo.full_name == github.repository
-          && github.event.pull_request.base.ref == 'edera/6.18-lts'
-          && startsWith(github.event.pull_request.head.ref, 'rebase/edera-6.18-lts/'))
+          && github.event.pull_request.base.ref == vars.LTS_BRANCH
+          && startsWith(github.event.pull_request.head.ref, 'rebase/'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -85,6 +85,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REVIEWED_SHA: ${{ github.event.review.commit_id }}
           APPROVER: ${{ github.event.review.user.login }}
+          LTS_BRANCH: ${{ vars.LTS_BRANCH }}
         run: |
           set -euo pipefail
           say() {
@@ -103,10 +104,8 @@ jobs:
             HEAD_REF=$(jq -r .head.ref <<<"$pr")
             HEAD_SHA=$(jq -r .head.sha <<<"$pr")
             if [ "$(jq -r .state <<<"$pr")" != open ] \
-              || [ "$(jq -r .head.repo.full_name <<<"$pr")" != "$GITHUB_REPOSITORY" ] \
-              || [ "$BASE" != edera/6.18-lts ] \
-              || [[ $HEAD_REF != rebase/edera-6.18-lts/* ]]; then
-              echo "::error::#$PR is not an open rebase/edera-6.18-lts/... pull request from this repository into edera/6.18-lts."
+              || [ "$(jq -r .head.repo.full_name <<<"$pr")" != "$GITHUB_REPOSITORY" ]; then
+              echo "::error::#$PR is not an open pull request from this repository."
               exit 1
             fi
             APPROVER=$(GH_TOKEN=$JOB_TOKEN gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" |
@@ -120,6 +119,14 @@ jobs:
               exit 1
             fi
             REVIEWED_SHA=$HEAD_SHA
+          fi
+
+          # Into the LTS branch (vars.LTS_BRANCH), from one of its rebase
+          # branches, however the run started.
+          prefix="rebase/${LTS_BRANCH//\//-}/"
+          if [ -z "$LTS_BRANCH" ] || [ "$BASE" != "$LTS_BRANCH" ] || [[ $HEAD_REF != "$prefix"* ]]; then
+            echo "::error::#$PR is not a ${prefix}... pull request into ${LTS_BRANCH:-the LTS branch (vars.LTS_BRANCH is not set)}."
+            exit 1
           fi
 
           if [ "$REVIEWED_SHA" != "$HEAD_SHA" ]; then

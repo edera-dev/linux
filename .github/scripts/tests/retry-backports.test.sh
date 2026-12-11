@@ -28,6 +28,7 @@ esac
 GH
 chmod +x "$WORK/bin/gh"
 export PATH="$WORK/bin:$PATH" GITHUB_REPOSITORY=edera-dev/linux DISPATCHED="$WORK/dispatched"
+export SOURCE=edera/mainline TARGET=edera/6.18-lts BACKPORT_PREFIX=backport/edera-6.18-lts/pr-
 
 failures=0
 ok() { echo "ok   $1"; }
@@ -58,6 +59,14 @@ check "stale backports are dispatched by number" --stale "" \
 check "stale backports are ignored without --stale" "" "" "backport/edera-6.18-lts/pr-23" ""
 check "a pull request both waiting and stale goes once" --stale "23" \
 	"backport/edera-6.18-lts/pr-23" "23"
+
+: >"$DISPATCHED"
+if DISPATCHED_LIST="$WORK/list" WAITING="7" STALE="backport/edera-6.18-lts/pr-9" bash "$RETRY" --stale >/dev/null 2>&1 &&
+	[ "$(paste -sd' ' "$WORK/list")" = "7 9" ]; then
+	ok "DISPATCHED_LIST records what was dispatched"
+else
+	bad "DISPATCHED_LIST records what was dispatched" "$(cat "$WORK/list" 2>/dev/null)"
+fi
 
 if [ "$failures" -ne 0 ]; then
 	echo "$failures failure(s)" >&2

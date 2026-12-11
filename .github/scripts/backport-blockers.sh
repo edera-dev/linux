@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Works out what a merged edera/mainline pull request still needs on
-# edera/6.18-lts, and what it has to wait for first.
+# the LTS branch, and what it has to wait for first.
 #
-# Backports to edera/6.18-lts land in the order their commits landed on
+# Backports to the LTS branch land in the order their commits landed on
 # edera/mainline. A pull request is backported only once every Edera commit
 # that came before it on mainline, is still missing from the LTS tree, and
 # touches a file it touches has been backported (or skipped). Otherwise its

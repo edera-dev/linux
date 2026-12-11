@@ -1,0 +1,224 @@
+name: Backport reconciliation
+
+# Lists every backport that needs a person, nightly, so nobody has to audit
+# open pull requests by hand. Called by kernel-nightly.yml after the rebase
+# and the retries.
+#
+# reconcile-backports.sh decides from GitHub's state alone: backports that
+# conflict, fail, wait too long for an approval or are approved but flagged;
+# mainline pull requests whose backport waits or needs attention, that are
+# labelled no-backport without a reason, whose backport was closed without
+# merging, or that no backport was ever started for. The last kind is fixed
+# here: their backports are dispatched, and so are backports proposed before
+# owners were assigned, so they get one.
+#
+# One issue holds the current list and closes itself when it is empty. Only
+# findings that are new since the last night are announced: in a comment on
+# the issue, on the pull request concerned, mentioning its owner, and in
+# Slack when SLACK_WEBHOOK_INFRA_NOTIFY is set. Nothing is announced twice
+# while it stays unresolved.
+#
+# Backports that merged by auto-merge do not start lts-backport-merged.yml
+# (on the default branch), so their Linear issues are completed here too
+# (linear-backport.sh).
+#
+# Commits the LTS branch lacks altogether are the weekly audit's job
+# (lts-audit.yml); its issue is linked from this one.
+
+on:
+  workflow_call:
+    inputs:
+      source:
+        description: The default branch, where Edera work lands first (lts-config.sh)
+        type: string
+        required: true
+      target:
+        description: The LTS branch (lts-config.sh)
+        type: string
+        required: true
+      backport_prefix:
+        description: Backport branch prefix; the pull request number follows (lts-config.sh)
+        type: string
+        required: true
+      refreshing:
+        description: Mainline pull requests whose backports retry-backports.sh just dispatched again, space separated
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  ISSUE_TITLE: Backports that need a person
+  SOURCE: ${{ inputs.source }}
+  TARGET: ${{ inputs.target }}
+  BACKPORT_PREFIX: ${{ inputs.backport_prefix }}
+  REFRESHING: ${{ inputs.refreshing }}
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: lts-reconcile-issue
+      cancel-in-progress: false
+    # checks and statuses read let the pull request listing include
+    # statusCheckRollup; contents write deletes merged backport branches.
+    permissions:
+      contents: write
+      actions: write
+      checks: read
+      issues: write
+      pull-requests: write
+      statuses: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - name: Read the state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/reconcile-backports.sh fetch "$RUNNER_TEMP/state"
+          bash .github/scripts/reconcile-backports.sh classify "$RUNNER_TEMP/state" "$RUNNER_TEMP/out"
+
+      # The previous run's keys and time live in the issue itself. plan
+      # decides from them what to dispatch and what is new.
+      - name: Plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          R=$GITHUB_REPOSITORY
+          out=$RUNNER_TEMP/out
+          gh issue list --repo "$R" --state open \
+            --search "in:title \"$ISSUE_TITLE\"" --json number,title \
+            -q ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -n1 >"$out/existing"
+          body=
+          [ ! -s "$out/existing" ] || body=$(gh issue view "$(cat "$out/existing")" --repo "$R" --json body -q .body)
+          at=$(bash .github/scripts/reconcile-backports.sh marker "$out/before" <<<"$body")
+          bash .github/scripts/reconcile-backports.sh plan "$out" "$out/before" "$at"
+
+      - name: Start missing backports
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          while read -r n; do
+            echo "Dispatching the backport of #$n"
+            gh workflow run kernel-nightly.yml --repo "$GITHUB_REPOSITORY" --ref "$TARGET" -f backport_pr="$n"
+          done <"$RUNNER_TEMP/out/dispatch"
+
+      - name: Complete Linear issues of merged backports
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          SERVER: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          # Merged in the last two days: the nightly sees each one at least
+          # once, and an issue someone reopened by hand later stays open.
+          jq -r --argjson since "$(( $(date -u +%s) - 2 * 86400 ))" '.[]
+            | select(.mergedAt != null and (.mergedAt | fromdateiso8601) >= $since)
+            | "\(.headRefName)\t\(.url)"' "$RUNNER_TEMP/state/closed.json" |
+            while IFS=$'\t' read -r head url; do
+              n=${head#"$BACKPORT_PREFIX"}
+              [[ $n =~ ^[0-9]+$ ]] || continue
+              bash .github/scripts/linear-backport.sh release "$SERVER/$GITHUB_REPOSITORY/pull/$n" "$url" || true
+            done
+
+      # A backport landed by auto-merge does not start edera/mainline's
+      # lts-backport-merged.yml either, so its branch is deleted here, by the
+      # same rule: only while it still points at the commit that merged.
+      - name: Delete merged backport branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jq -r '.[] | select(.mergedAt != null) | "\(.headRefName)\t\(.headRefOid)"' "$RUNNER_TEMP/state/closed.json" |
+            while IFS=$'\t' read -r head sha; do
+              [[ $head == "$BACKPORT_PREFIX"* ]] || continue
+              cur=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$head" -q .object.sha 2>/dev/null) || continue
+              if [ "$cur" = "$sha" ]; then
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$head" &&
+                  echo "Deleted \`$head\`." >>"$GITHUB_STEP_SUMMARY"
+              fi
+            done
+
+      - name: Update the issue and announce new findings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_INFRA_NOTIFY }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          R=$GITHUB_REPOSITORY
+          out=$RUNNER_TEMP/out
+          summary() { cat >> "$GITHUB_STEP_SUMMARY"; }
+
+          existing=$(cat "$out/existing")
+
+          if [ ! -s "$out/findings" ]; then
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --repo "$R" --comment "Nothing needs a person any more. [Run]($RUN_URL)."
+              echo "Nothing to reconcile; closed #$existing." | summary
+            else
+              echo "Nothing to reconcile." | summary
+            fi
+            exit 0
+          fi
+
+          audit=$(gh issue list --repo "$R" --state open \
+            --search "in:title \"$TARGET is missing commits from $SOURCE\"" --json url -q '.[0].url // empty')
+          body=$out/issue.md
+          bash .github/scripts/reconcile-backports.sh render "$out" "$RUN_URL" "$audit" >"$body"
+
+          if [ -z "$existing" ]; then
+            url=$(gh issue create --repo "$R" --title "$ISSUE_TITLE" --body-file "$body")
+            existing=${url##*/}
+            echo "Opened $url." | summary
+          else
+            gh issue edit "$existing" --repo "$R" --body-file "$body"
+            echo "Updated #$existing." | summary
+          fi
+
+          [ -s "$out/new" ] || { echo "No new findings; nobody is notified." | summary; exit 0; }
+
+          # Each new finding once: in the issue, on its pull request, and in
+          # Slack. Waiting for review mentions the requested reviewers too.
+          # Keys end at the tab, so failing:85 never matches failing:851.
+          sed 's/$/\t/' "$out/new" >"$out/new.pat"
+          grep -F -f "$out/new.pat" "$out/findings" | cut -f2- >"$out/new-lines"
+          { echo "New since the last run:"; echo; cat "$out/new-lines"; } >"$out/note.md"
+          gh issue comment "$existing" --repo "$R" --body-file "$out/note.md" >/dev/null
+
+          grep -F -f "$out/new.pat" "$out/findings" | while IFS=$'\t' read -r key line; do
+            n=${key#*:}
+            mention=$({ grep -oE '@[A-Za-z0-9-]+' <<<"$line" || true; } | sort -u | paste -sd' ' -)
+            gh api -X POST "repos/$R/issues/$n/comments" \
+              -f body="${mention:+$mention }This backport needs a person: ${line#- }"$'\n\n'"[Backport reconciliation]($RUN_URL)" >/dev/null ||
+              echo "::warning::Could not comment on #$n."
+          done
+
+          if [ -z "${SLACK_WEBHOOK:-}" ]; then
+            echo "::notice::SLACK_WEBHOOK_INFRA_NOTIFY is not set; Slack is not notified."
+            exit 0
+          fi
+          issue_url="${GITHUB_SERVER_URL}/${R}/issues/${existing}"
+          # Slack's mrkdwn links are <url|text>, not Markdown's [text](url).
+          text=$(sed -E 's/\[([^]]*)\]\(([^)]*)\)/<\2|\1>/g' "$out/new-lines")
+          # Plain text only: a section block is capped at 3000 characters,
+          # which a first night's backlog passes easily.
+          jq -n --arg t "Linux backports that need a person (<$issue_url|full list>):"$'\n'"$text" \
+            '{text: $t}' >"$out/slack.json"
+          curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' --data @"$out/slack.json" "$SLACK_WEBHOOK" >/dev/null ||
+            echo "::warning::Could not post to Slack."
