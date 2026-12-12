@@ -23,9 +23,11 @@ name: Upstream rebase
 #     upstream delta;
 #   - kernel-build.sh builds x86_64 and arm64 vmlinux with every downstream
 #     feature built in, x86_64 on top of the latest Edera host config from
-#     edera-dev/linux-kernel-oci.
+#     edera-dev/linux-kernel-oci;
+#   - lock-selftests.sh runs the file lock selftests (9p, FUSE, OFD) in a
+#     small kernel under QEMU (rebase-selftest.yml).
 #
-# If both pass and Claude's report asks for no decision
+# If all pass and Claude's report asks for no decision
 # (report-needs-decision.sh), the tree is force-pushed to the result, pinned
 # by lease to the tip the rebase started from, with the old tip kept as a
 # backup branch. Otherwise, or if that push is refused, the result goes up as
@@ -586,8 +588,24 @@ jobs:
       upstream_url: ${{ inputs.upstream_url }}
       upstream_branch: ${{ inputs.upstream_branch }}
 
+  # The lock selftests of the branch that publish looks at, once it builds.
+  selftest:
+    needs: [prepare, rebase, build, fix, rebuild]
+    if: >-
+      always() && needs.rebase.outputs.produced == 'true'
+      && (needs.fix.outputs.produced == 'true' && needs.rebuild.result || needs.build.result) == 'success'
+    uses: ./.github/workflows/rebase-selftest.yml
+    with:
+      old: ${{ needs.prepare.outputs.old }}
+      up: ${{ needs.prepare.outputs.up }}
+      result: ${{ needs.fix.outputs.produced == 'true' && needs.fix.outputs.result || needs.rebase.outputs.result }}
+      bundle: ${{ needs.fix.outputs.produced == 'true' && format('fix-{0}', inputs.key) || format('rebase-{0}', inputs.key) }}
+      log: selftest-${{ inputs.key }}
+      upstream_url: ${{ inputs.upstream_url }}
+      upstream_branch: ${{ inputs.upstream_branch }}
+
   publish:
-    needs: [prepare, rebase, build, fix, verify, rebuild]
+    needs: [prepare, rebase, build, fix, verify, rebuild, selftest]
     if: always() && needs.prepare.outputs.run == 'true' && needs.rebase.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -660,6 +678,7 @@ jobs:
           PRODUCED: ${{ needs.rebase.outputs.produced }}
           VERIFY: ${{ needs.verify.outputs.status }}
           BUILD: ${{ needs.fix.outputs.produced == 'true' && needs.rebuild.result || needs.build.result }}
+          SELFTEST: ${{ needs.selftest.result }}
           REPAIR: ${{ needs.fix.result }}
           REPAIRED: ${{ needs.fix.outputs.produced }}
           OLD: ${{ needs.prepare.outputs.old }}
@@ -751,6 +770,8 @@ jobs:
           why=()
           [ "$VERIFY" = "clean" ] || why+=("the checker found ${VERIFY:-no result (it did not run)}")
           [ "$BUILD" = "success" ] || why+=("a build ${BUILD}")
+          [ "$BUILD" != "success" ] || [ "$SELFTEST" = "success" ] ||
+            why+=("the lock selftests ${SELFTEST:-did not run}")
           drc=0
           bash "$RUNNER_TEMP/tools/scripts/report-needs-decision.sh" "$report" >/dev/null || drc=$?
           case $drc in
@@ -804,6 +825,8 @@ jobs:
             echo "## Independent checks"
             echo
             echo "Builds: **${BUILD}** (x86_64 vmlinux on the Edera host config and arm64 vmlinux, both with the Edera features built in; per-build results in the run)."
+            echo
+            echo "Lock selftests: **${SELFTEST:-skipped}** (9p, FUSE and OFD locks in a small x86_64 kernel under QEMU; the log is the run's \`selftest-${KEY}\` artifact)."
             if [ "$REPAIRED" = "true" ]; then
               echo
               echo "The first build of Claude's rebase failed. Claude repaired the branch from the build logs, and the builds and checker above are of the repaired branch; its report's **Build fixes** section says what changed."

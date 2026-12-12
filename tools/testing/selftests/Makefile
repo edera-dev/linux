@@ -33,6 +33,7 @@ TARGETS += efivarfs
 TARGETS += exec
 TARGETS += fchmodat2
 TARGETS += filesystems
+TARGETS += filesystems/9p
 TARGETS += filesystems/binderfs
 TARGETS += filesystems/configfs
 TARGETS += filesystems/epoll
