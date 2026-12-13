@@ -29,6 +29,8 @@
 #include <linux/cpu.h>
 #include <linux/console.h>
 #include <linux/pvclock_gtod.h>
+#include <linux/kexec.h>
+#include <linux/panic_notifier.h>
 #include <linux/reboot.h>
 #include <linux/time64.h>
 #include <linux/timekeeping.h>
@@ -184,10 +186,13 @@ void xen_reboot(int reason)
 	BUG_ON(rc);
 }
 
+/* SHUTDOWN_crash once the kernel has panicked, so Xen sees a crash. */
+static int reboot_reason = SHUTDOWN_reboot;
+
 static int xen_restart(struct notifier_block *nb, unsigned long action,
 		       void *data)
 {
-	xen_reboot(SHUTDOWN_reboot);
+	xen_reboot(reboot_reason);
 
 	return NOTIFY_DONE;
 }
@@ -201,6 +206,27 @@ static void xen_power_off(void)
 {
 	xen_reboot(SHUTDOWN_poweroff);
 }
+
+/*
+ * As on x86: tell Xen the guest crashed rather than rebooted, and since
+ * panic_timeout == 0 would spin forever, restart (and so report the crash)
+ * at once. A loaded crash kernel takes over instead.
+ */
+static int xen_panic_event(struct notifier_block *nb, unsigned long event,
+			   void *ptr)
+{
+	if (!kexec_crash_loaded()) {
+		reboot_reason = SHUTDOWN_crash;
+		if (panic_timeout == 0)
+			panic_timeout = -1;
+	}
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block xen_panic_nb = {
+	.notifier_call = xen_panic_event,
+	.priority = INT_MIN,
+};
 
 static irqreturn_t xen_arm_callback(int irq, void *arg)
 {
@@ -543,6 +569,7 @@ static int __init xen_late_init(void)
 
 	register_platform_power_off(xen_power_off);
 	register_restart_handler(&xen_restart_nb);
+	atomic_notifier_chain_register(&panic_notifier_list, &xen_panic_nb);
 	if (!xen_initial_domain()) {
 		struct timespec64 ts;
 		xen_read_wallclock(&ts);
