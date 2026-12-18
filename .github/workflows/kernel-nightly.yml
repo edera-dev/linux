@@ -1,15 +1,18 @@
 name: Nightly kernel maintenance
 
-# Keeps edera/6.18-lts current:
+# Keeps the LTS branch current. Which branch that is, and every name derived
+# from it, comes from the repository variable LTS_BRANCH (lts-config.sh).
 #
-#   - nightly, rebases it onto stable linux-6.18.y (upstream-rebase.yml), then
+#
+#   - nightly, rebases it onto its stable branch, linux-X.Y.y (upstream-rebase.yml), then
 #     retries waiting backports and refreshes the backport pull requests the
-#     rebase left behind (retry-backports.sh);
+#     rebase left behind (retry-backports.sh), then lists every backport that
+#     needs a person (lts-reconcile.yml);
 #   - with backport_pr set, proposes the backport of that merged
-#     edera/mainline pull request instead (lts-backport.yml).
+#     default-branch pull request instead (lts-backport.yml).
 #     lts-backport-trigger.yml on edera/mainline dispatches this for every
 #     pull request that merges there;
-#   - with audit set, checks that it has every Edera commit edera/mainline
+#   - with audit set, checks that it has every Edera commit the default branch
 #     has, and keeps an issue open about the ones it lacks, instead
 #     (lts-audit.yml). lts-audit-trigger.yml on edera/mainline dispatches
 #     this weekly.
@@ -24,16 +27,19 @@ name: Nightly kernel maintenance
 # edera/mainline share a path, which is how that dispatch finds this copy.
 #
 # Repository configuration this needs:
+#   vars.LTS_BRANCH
+#       The one supported LTS branch, edera/X.Y-lts. Moving to a new LTS is
+#       changing this; the triggers on edera/mainline dispatch to it too.
 #   vars.REBASE_APP_CLIENT_ID, secrets.REBASE_APP_PRIVATE_KEY
 #       A GitHub App installed on this repository with contents, pull requests
 #       and workflows write, allowed to bypass the protection rules on
-#       edera/6.18-lts. GITHUB_TOKEN cannot do this job: it cannot push
+#       the LTS branch. GITHUB_TOKEN cannot do this job: it cannot push
 #       commits that touch .github/workflows/ (every rebase rewrites the ones
 #       that add them), and pull requests it opens do not trigger other
 #       workflows.
 #   vars.REBASE_FEDERATION_RULE_ID
 #       The workload identity federation rule for the rebase. It must accept
-#       this workflow's OIDC subject (a dispatched run on edera/6.18-lts).
+#       this workflow's OIDC subject (a dispatched run on the LTS branch).
 #   vars.ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_SERVICE_ACCOUNT_ID,
 #   ANTHROPIC_WORKSPACE_ID
 #       The rest of the Claude API federation identity.
@@ -46,11 +52,11 @@ on:
         type: boolean
         default: false
       backport_pr:
-        description: Instead of the rebase, backport this merged edera/mainline pull request (its number)
+        description: Instead of the rebase, backport this merged pull request from the default branch (its number)
         type: string
         default: ''
       audit:
-        description: Instead of the rebase, audit this tree for Edera commits from edera/mainline that it lacks
+        description: Instead of the rebase, audit this tree for Edera commits from the default branch that it lacks
         type: boolean
         default: false
 
@@ -63,11 +69,52 @@ concurrency:
   # they run alongside the rebase and each other; a newer dispatch for the
   # same pull request replaces one still queued. The audit only reads, and
   # has its own group too.
-  group: kernel-nightly-edera/6.18-lts${{ inputs.audit && '-audit' || inputs.backport_pr != '' && format('-backport-{0}', inputs.backport_pr) || '' }}
+  group: kernel-nightly-${{ github.ref_name }}${{ inputs.audit && '-audit' || inputs.backport_pr != '' && format('-backport-{0}', inputs.backport_pr) || '' }}
   cancel-in-progress: false
 
 jobs:
+  # Every LTS name below comes from the repository variable LTS_BRANCH
+  # (lts-config.sh). A dispatch on any other branch stops here.
+  config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      source: ${{ steps.config.outputs.source }}
+      target: ${{ steps.config.outputs.target }}
+      upstream_branch: ${{ steps.config.outputs.target_upstream_branch }}
+      key: ${{ steps.config.outputs.lts_key }}
+      backport_prefix: ${{ steps.config.outputs.backport_prefix }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - name: Resolve the LTS names
+        id: config
+        env:
+          LTS_BRANCH: ${{ vars.LTS_BRANCH }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/lts-config.sh >"$RUNNER_TEMP/lts"
+          cat "$RUNNER_TEMP/lts"
+          sed 's/^\([A-Z_]*\)=/\L\1=/' "$RUNNER_TEMP/lts" >>"$GITHUB_OUTPUT"
+          target=$(sed -n 's/^TARGET=//p' "$RUNNER_TEMP/lts")
+          if [ "$GITHUB_REF_NAME" != "$target" ]; then
+            echo "::error::This runs on the LTS branch, $target (vars.LTS_BRANCH), not $GITHUB_REF_NAME."
+            exit 1
+          fi
+
   lts:
+    needs: config
     if: inputs.backport_pr == '' && !inputs.audit
     uses: ./.github/workflows/upstream-rebase.yml
     permissions:
@@ -76,17 +123,19 @@ jobs:
       issues: write
       id-token: write
     with:
-      downstream: edera/6.18-lts
-      key: 6.18-lts
+      downstream: ${{ needs.config.outputs.target }}
+      key: ${{ needs.config.outputs.key }}
       upstream_url: https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
-      upstream_branch: linux-6.18.y
+      upstream_branch: ${{ needs.config.outputs.upstream_branch }}
       force: ${{ inputs.force == true }}
     secrets: inherit
 
   # After the rebase, whatever it did.
   retry:
-    needs: lts
-    if: always() && inputs.backport_pr == '' && !inputs.audit
+    needs: [config, lts]
+    outputs:
+      dispatched: ${{ steps.retry.outputs.dispatched }}
+    if: always() && needs.config.result == 'success' && inputs.backport_pr == '' && !inputs.audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -106,24 +155,59 @@ jobs:
           sparse-checkout: .github
 
       - name: Retry and refresh backports
+        id: retry
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/retry-backports.sh --stale
+          SOURCE: ${{ needs.config.outputs.source }}
+          TARGET: ${{ needs.config.outputs.target }}
+          BACKPORT_PREFIX: ${{ needs.config.outputs.backport_prefix }}
+          DISPATCHED_LIST: ${{ runner.temp }}/dispatched
+        run: |
+          set -euo pipefail
+          : >"$DISPATCHED_LIST"
+          bash .github/scripts/retry-backports.sh --stale
+          echo "dispatched=$(paste -sd' ' "$DISPATCHED_LIST")" >>"$GITHUB_OUTPUT"
+
+  # After the retries, whatever they did: everything that now needs a person.
+  reconcile:
+    needs: [config, retry]
+    if: always() && needs.config.result == 'success' && inputs.backport_pr == '' && !inputs.audit
+    uses: ./.github/workflows/lts-reconcile.yml
+    permissions:
+      contents: write
+      actions: write
+      checks: read
+      issues: write
+      pull-requests: write
+      statuses: read
+    with:
+      source: ${{ needs.config.outputs.source }}
+      target: ${{ needs.config.outputs.target }}
+      backport_prefix: ${{ needs.config.outputs.backport_prefix }}
+      refreshing: ${{ needs.retry.outputs.dispatched }}
+    secrets: inherit
 
   backport:
+    needs: config
     if: inputs.backport_pr != '' && !inputs.audit
     uses: ./.github/workflows/lts-backport.yml
     permissions:
-      contents: read
+      contents: write
       actions: write
       issues: write
       pull-requests: write
+      statuses: write
       id-token: write
     with:
       pr: ${{ inputs.backport_pr }}
+      source: ${{ needs.config.outputs.source }}
+      target: ${{ needs.config.outputs.target }}
+      target_upstream_branch: ${{ needs.config.outputs.upstream_branch }}
+      backport_prefix: ${{ needs.config.outputs.backport_prefix }}
     secrets: inherit
 
   audit:
+    needs: config
     if: inputs.audit
     uses: ./.github/workflows/lts-audit.yml
     permissions:
@@ -131,4 +215,8 @@ jobs:
       pull-requests: read
       issues: write
       id-token: write
+    with:
+      source: ${{ needs.config.outputs.source }}
+      target: ${{ needs.config.outputs.target }}
+      target_upstream_branch: ${{ needs.config.outputs.upstream_branch }}
     secrets: inherit

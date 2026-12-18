@@ -1,18 +1,18 @@
 ---
 name: mainline-backport
-description: Backport of one merged edera/mainline pull request to edera/6.18-lts, run unattended in CI by .github/workflows/lts-backport.yml. Covers the cherry-picks, adapting a commit to the older kernel, spotting a dependency on another backport, build checks, and the report that becomes the backport pull request.
+description: Backport of one merged edera/mainline pull request to the LTS branch, run unattended in CI by .github/workflows/lts-backport.yml. Covers the cherry-picks, adapting a commit to the older kernel, spotting a dependency on another backport, build checks, and the report that becomes the backport pull request.
 ---
 
 # Mainline pull request backport
 
 Edera kernel work lands on `edera/mainline` first, one pull request at a time,
-and every merged pull request is proposed for `edera/6.18-lts` as its own
+and every merged pull request is proposed for the LTS branch as its own
 backport pull request. You are preparing one of those. The workflow has
 already worked out which of the pull request's commits the LTS tree still
 lacks and hands you that list.
 
 The goal is that each backport changes **exactly what its mainline commit
-changes**. Where 6.18 differs from mainline enough that the same change does
+changes**. Where the LTS kernel differs from mainline enough that the same change does
 not apply, you adapt it the way a careful stable maintainer would and you say
 exactly what you did.
 
@@ -21,7 +21,7 @@ a question. Everything a reviewer needs has to end up in the report.
 
 ## What happens to your result
 
-You cannot push, and nothing you write lands on `edera/6.18-lts`: a maintainer
+You cannot push, and nothing you write lands on the LTS branch: a maintainer
 merges the backport pull request, or does not. When you finish, the workflow
 independently:
 
@@ -43,7 +43,7 @@ renamed one would be offered again.
 The workflow gives you, in the prompt:
 
 - `MAINLINE_PR`: the number and title of the merged pull request.
-- `OLD_TIP`: the `edera/6.18-lts` commit to build on (already checked out).
+- `OLD_TIP`: the LTS branch commit to build on (already checked out).
 - `REQUEST`: a file listing the pull request's commits to backport, one per
   line as `<sha> TAB <subject>`, oldest first. Their objects are already
   fetched. Commits the LTS tree already has, and automation-only commits, are
@@ -81,7 +81,7 @@ git show --stat <sha>        # for each requested commit
 ```
 
 For each commit, read its message and diff, and check what it depends on:
-does it call a helper, use a struct field or a Kconfig symbol that 6.18
+does it call a helper, use a struct field or a Kconfig symbol that the LTS kernel
 lacks? If so, where does that come from?
 
 - From an earlier commit in the request: fine, it is backported first.
@@ -100,19 +100,19 @@ git cherry-pick -x <sha>     # one at a time, oldest first
 with its source. If you have to amend, keep the trailer and the subject.
 
 When a pick conflicts, or applies but would not build or behave the same on
-6.18:
+the LTS kernel:
 
 - Read what differs between the two kernels around the change, and adapt the
-  change so it does on 6.18 what it does on mainline. Prefer the smallest
+  change so it does on the LTS kernel what it does on mainline. Prefer the smallest
   adaptation; do not backport an unrelated upstream refactor to make the
   patch apply.
 - If the conflict is with Edera code that only a pending commit brings,
   that is a dependency: **wait**, as above.
-- If the commit depends on an upstream change 6.18 lacks and cannot be
+- If the commit depends on an upstream change the LTS kernel lacks and cannot be
   adapted without it, do not pull that upstream change in. Leave the commit
   out (`git cherry-pick --abort` for that one, then continue with the next)
   and make it a **Needs a decision** item saying what it needs.
-- If the commit does not apply to 6.18 at all (it fixes code only mainline
+- If the commit does not apply to the LTS kernel at all (it fixes code only mainline
   has), leave it out the same way and say so.
 - If you cannot tell what the right adaptation is, make the most conservative
   one you can defend, mark it **UNSURE** in the report, and explain both
@@ -120,7 +120,7 @@ When a pick conflicts, or applies but would not build or behave the same on
 - Never use `-X ours`, `-X theirs`, or `git checkout --ours/--theirs` on a
   whole file to make a conflict go away.
 - Never commit anything that is not a backport of a requested commit. If a
-  backport needs a 6.18-only fix to build, fold it into that backport and
+  backport needs an LTS-only fix to build, fold it into that backport and
   report it as an adaptation.
 
 ## 3. Build
@@ -156,7 +156,7 @@ status, exactly one of:
 - `Status: proposed` when the RESULT branch holds a backport for review;
 - `Status: waiting` when it has to wait for another backport (no RESULT
   branch);
-- `Status: not-applicable` when none of the request applies to 6.18 (no
+- `Status: not-applicable` when none of the request applies to the LTS kernel (no
   RESULT branch).
 
 The rest becomes the pull request body (or the comment on the mainline pull
@@ -176,7 +176,7 @@ what you committed. Every left-out commit is one. "None." if there is
 nothing.
 
 ## Adapted commits
-Per commit: subject, what differs on 6.18, what you changed and why. "None."
+Per commit: subject, what differs on the LTS kernel, what you changed and why. "None."
 if none.
 
 ## Left out
@@ -199,7 +199,7 @@ land.
 
 ## If nothing applies, or you cannot finish
 
-If none of the request applies to 6.18, do not create the RESULT branch and
+If none of the request applies to the LTS kernel, do not create the RESULT branch and
 write the report with `Status: not-applicable`, explaining why. If you could
 not produce a backport for any other reason, do not create the branch either
 and explain what went wrong; the first line is then whatever fits best, and

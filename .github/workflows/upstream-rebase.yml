@@ -1,7 +1,7 @@
 name: Upstream rebase
 
 # Rebases an Edera kernel integration tree onto its upstream. Called nightly
-# by kernel-nightly.yml for edera/6.18-lts, onto stable linux-6.18.y.
+# by kernel-nightly.yml for the LTS branch, onto its stable linux-X.Y.y branch.
 #
 # Claude does the rebase, following .automation/skills/upstream-rebase/
 # SKILL.md: it replays the series, resolves conflicts, fixes what the replay
@@ -44,7 +44,7 @@ on:
   workflow_call:
     inputs:
       downstream:
-        description: The tree to rebase, e.g. edera/6.18-lts
+        description: The tree to rebase, e.g. edera/X.Y-lts
         type: string
         required: true
       key:

@@ -1,14 +1,14 @@
 ---
 name: upstream-rebase
-description: Nightly rebase of edera/6.18-lts onto stable linux-6.18.y, run unattended in CI by .github/workflows/upstream-rebase.yml. Covers the replay, conflict resolution, build checks, the audit of upstream fixes that meet the series, and the report the workflow publishes.
+description: Nightly rebase of the LTS branch onto its stable linux-X.Y.y branch, run unattended in CI by .github/workflows/upstream-rebase.yml. Covers the replay, conflict resolution, build checks, the audit of upstream fixes that meet the series, and the report the workflow publishes.
 ---
 
 # Nightly upstream rebase
 
 You are rebasing the Edera downstream kernel series (around 80 commits:
 Hyper-V-nested-on-Xen, the Xen PV-IOMMU, NUMA-aware Xen backends, 2 MiB
-ballooning, OpenPaX, and assorted fixes) on `edera/6.18-lts` onto the stable
-`linux-6.18.y` branch. The goal is a replay that changes **nothing downstream**: every
+ballooning, OpenPaX, and assorted fixes) on the LTS branch onto the stable
+`linux-X.Y.y` branch. The goal is a replay that changes **nothing downstream**: every
 difference in the final tree must come from the upstream delta alone. Where
 that is impossible, because upstream and downstream touched the same code, you
 resolve the conflict the way a careful kernel maintainer would and you say
@@ -55,7 +55,7 @@ report is a success; one that hides a judgement call is not.
 
 The workflow gives you, in the prompt:
 
-- `DOWNSTREAM`: the branch being rebased, `edera/6.18-lts`.
+- `DOWNSTREAM`: the branch being rebased, the LTS branch.
 - `OLD_TIP`: its current commit (already checked out).
 - `UPSTREAM`: the upstream commit to rebase onto, fetched as the local branch
   `upstream-target`.

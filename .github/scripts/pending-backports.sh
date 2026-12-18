@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Lists the Edera commits on edera/mainline that edera/6.18-lts does not have.
+# Lists the Edera commits on edera/mainline that the LTS branch does not have.
 #
 # Edera kernel work lands on edera/mainline first and flows down to
-# edera/6.18-lts. Both trees are rebased onto their upstream nightly, so commit
+# the LTS branch. Both trees are rebased onto their upstream nightly, so commit
 # hashes are no use for telling which commits already made it across. A commit
 # counts as present on the LTS tree when its series there has:
 #
 #   - a commit with the same subject, ignoring a trailing version tag such as
-#     " (6.18)" that a port may add (the k-th mainline commit with a subject
+#     " (X.Y)" that a port may add (the k-th mainline commit with a subject
 #     pairs with the k-th LTS one, so repeated subjects are counted, not
 #     merged), and also ignoring each trailing " (#<n>)" that a squash merge
 #     on either tree adds with its own pull request's number when both

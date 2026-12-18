@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks a backport of edera/mainline commits onto edera/6.18-lts, without
+# Checks a backport of edera/mainline commits onto the LTS branch, without
 # trusting whoever did it.
 #
 # The backport of a merged edera/mainline pull request lets a model
@@ -51,7 +51,7 @@ status=0
 fail() { [ "$status" -ge "$1" ] || status=$1; }
 short() { git rev-parse --short=12 "$1"; }
 oneline() { git log -1 --format='%h %s' "$1"; }
-# The subject without a trailing version tag such as " (6.18)", as
+# The subject without a trailing version tag such as " (X.Y)", as
 # pending-backports.sh compares them.
 subject() { git log -1 --format=%s "$1" | sed -E 's/[[:space:]]*\((v?[0-9]+\.[0-9]+(\.[0-9y]+)?(-lts)?)\)$//'; }
 own_change() {
