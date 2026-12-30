@@ -10,7 +10,7 @@ name: Nightly kernel maintenance
 # edera/6.18-lts. Until this file is there too, the schedule does not fire.
 #
 # Repository configuration this needs:
-#   vars.REBASE_APP_CLIENT_ID, secrets.REBASE_APP_PRIVATE_KEY
+#   vars.KERNEL_REBASE_APP_CLIENT_ID
 #       A GitHub App installed on this repository with contents, pull requests
 #       and workflows write, allowed to bypass the protection rules on
 #       edera/mainline. GITHUB_TOKEN cannot do this job: it cannot push
