@@ -1,26 +1,27 @@
 name: Land upstream rebase
 
 # Lands a nightly rebase that needed review (see upstream-rebase.yml) once a
-# maintainer approves its pull request.
+# maintainer approves its pull request, on edera/mainline or edera/6.18-lts.
+# Schedules fire only from the default branch, so this one copy polls both.
 #
 # A rebase replaces the tree rather than merging into it, so the merge button
 # is the wrong tool: it would graft a second copy of the whole series onto the
 # old one. Approving instead force-pushes the tree to the exact commit that
 # was approved, and GitHub then marks the pull request merged.
 #
-# A review runs this workflow from the pull request's merge ref, which is why
-# it lives on edera/mainline. GitHub starts nothing for a pull request it
-# cannot compute a merge ref for, and a rebase often conflicts with the tree
-# it replaces, so an approval can also be landed by running this workflow
-# with the pull request's number, and a schedule lands it without anyone
-# doing so. Each way lands on the most recent approval of the current head,
-# from a reviewer with write access whose latest review is still an approval.
-# A scheduled run lands only a pull request that would pass every check
-# below, and says nothing on the others, so polling does not repeat comments.
+# The App token comes from a workload federation policy that matches this
+# workflow on its branch, which a run started by a review cannot satisfy: it
+# would run from the pull request's merge ref. So an approval is landed by
+# the schedule within fifteen minutes, or at once by running this workflow
+# with the pull request's number. Each way lands on the most recent approval
+# of the current head, from a reviewer with write access whose latest review
+# is still an approval. A scheduled run lands only a pull request that would
+# pass every check below, and says nothing on the others, so polling does not
+# repeat comments.
 #
 # What has to hold before anything is pushed:
-#   - the pull request is a rebase/edera-mainline/... branch from this
-#     repository, targeting edera/mainline;
+#   - the pull request is a rebase/<tree>/... branch from this repository,
+#     targeting the tree it names, edera/mainline or edera/6.18-lts;
 #   - the review approved the current head, not an earlier one;
 #   - the approver has write access;
 #   - the tree is still the tip the branch was made from. The branch name
@@ -30,8 +31,6 @@ name: Land upstream rebase
 #     new tip.
 
 on:
-  pull_request_review:
-    types: [submitted]
   workflow_dispatch:
     inputs:
       pr:
@@ -44,14 +43,13 @@ on:
 permissions:
   contents: read
 
+env:
+  # The trees this lands on. The nightly names its branches
+  # rebase/<tree with slashes as dashes>/<date>-<old tip>-<upstream tip>.
+  BASES: edera/mainline edera/6.18-lts
+
 jobs:
   select:
-    if: >-
-      github.event_name != 'pull_request_review'
-      || (github.event.review.state == 'approved'
-          && github.event.pull_request.head.repo.full_name == github.repository
-          && github.event.pull_request.base.ref == 'edera/mainline'
-          && startsWith(github.event.pull_request.head.ref, 'rebase/edera-mainline/'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -59,6 +57,7 @@ jobs:
       pull-requests: write
     outputs:
       pr: ${{ steps.find.outputs.pr }}
+      base: ${{ steps.find.outputs.base }}
       head_ref: ${{ steps.find.outputs.head_ref }}
       head_sha: ${{ steps.find.outputs.head_sha }}
       approver: ${{ steps.find.outputs.approver }}
@@ -72,7 +71,7 @@ jobs:
         id: find
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          PR: ${{ inputs.pr }}
         run: |
           set -euo pipefail
           say() {
@@ -102,21 +101,23 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
             # The branch name records the tip it was made from, so a pull
             # request made from an older tip would only be refused by land.
-            tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/edera/mainline" -q .object.sha)
-            candidates=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=edera/mainline" |
-              jq -rs --arg repo "$GITHUB_REPOSITORY" --arg tip12 "${tip:0:12}" '
-                add | map(select(.head.repo.full_name == $repo
-                                 and (.head.ref | startswith("rebase/edera-mainline/"))
-                                 and (.head.ref | contains("-" + $tip12 + "-"))))
-                | sort_by(.number) | reverse | .[] | "\(.number) \(.head.ref) \(.head.sha)"')
             APPROVER=
-            while read -r PR HEAD_REF HEAD_SHA; do
-              [ -n "$PR" ] || continue
-              find_approver
-              [ -z "$APPROVER" ] || break
-            done <<<"$candidates"
+            for BASE in $BASES; do
+              tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE" -q .object.sha)
+              candidates=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=$BASE" |
+                jq -rs --arg repo "$GITHUB_REPOSITORY" --arg prefix "rebase/${BASE//\//-}/" --arg tip12 "${tip:0:12}" '
+                  add | map(select(.head.repo.full_name == $repo
+                                   and (.head.ref | startswith($prefix))
+                                   and (.head.ref | contains("-" + $tip12 + "-"))))
+                  | sort_by(.number) | reverse | .[] | "\(.number) \(.head.ref) \(.head.sha)"')
+              while read -r PR HEAD_REF HEAD_SHA; do
+                [ -n "$PR" ] || continue
+                find_approver
+                [ -z "$APPROVER" ] || break 2
+              done <<<"$candidates"
+              echo "No approved rebase of \`$BASE\` at \`${tip:0:12}\` to land." >> "$GITHUB_STEP_SUMMARY"
+            done
             if [ -z "$APPROVER" ]; then
-              echo "No approved rebase of \`${tip:0:12}\` to land." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
           else
@@ -127,11 +128,15 @@ jobs:
             pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
             HEAD_REF=$(jq -r .head.ref <<<"$pr")
             HEAD_SHA=$(jq -r .head.sha <<<"$pr")
+            BASE=$(jq -r .base.ref <<<"$pr")
+            case " $BASES " in *" $BASE "*) ;; *)
+              echo "::error::#$PR targets \`$BASE\`, not one of: $BASES."
+              exit 1 ;;
+            esac
             if [ "$(jq -r .state <<<"$pr")" != open ] \
               || [ "$(jq -r .head.repo.full_name <<<"$pr")" != "$GITHUB_REPOSITORY" ] \
-              || [ "$(jq -r .base.ref <<<"$pr")" != edera/mainline ] \
-              || [[ $HEAD_REF != rebase/edera-mainline/* ]]; then
-              echo "::error::#$PR is not an open rebase/edera-mainline/... pull request from this repository into edera/mainline."
+              || [[ $HEAD_REF != "rebase/${BASE//\//-}/"* ]]; then
+              echo "::error::#$PR is not an open rebase/${BASE//\//-}/... pull request from this repository into $BASE."
               exit 1
             fi
             find_approver
@@ -143,6 +148,7 @@ jobs:
 
           {
             echo "pr=$PR"
+            echo "base=$BASE"
             echo "head_ref=$HEAD_REF"
             echo "head_sha=$HEAD_SHA"
             echo "approver=$APPROVER"
@@ -156,9 +162,10 @@ jobs:
     concurrency:
       # Shared with the nightly's publish jobs, so nothing else moves the tree
       # while this runs.
-      group: push-edera/mainline
+      group: push-${{ needs.select.outputs.base }}
       cancel-in-progress: false
     permissions:
+      id-token: write
       contents: read
       pull-requests: write
     steps:
@@ -169,10 +176,9 @@ jobs:
 
       - name: App token
         id: app
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ vars.REBASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.REBASE_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.KERNEL_REBASE_APP_CLIENT_ID }}
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write
@@ -182,7 +188,7 @@ jobs:
           APP_TOKEN: ${{ steps.app.outputs.token }}
           JOB_TOKEN: ${{ github.token }}
           PR: ${{ needs.select.outputs.pr }}
-          BASE: edera/mainline
+          BASE: ${{ needs.select.outputs.base }}
           HEAD_REF: ${{ needs.select.outputs.head_ref }}
           HEAD_SHA: ${{ needs.select.outputs.head_sha }}
           APPROVER: ${{ needs.select.outputs.approver }}
@@ -202,7 +208,7 @@ jobs:
 
           origin="https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           cur=$(git ls-remote "$origin" "refs/heads/$BASE" | cut -f1)
-          # A review and a scheduled run can both pick the same approval.
+          # A dispatch and a scheduled run can both pick the same approval.
           if [ "$cur" = "$HEAD_SHA" ]; then
             echo "\`$BASE\` is already \`${HEAD_SHA:0:12}\`."
             exit 0
